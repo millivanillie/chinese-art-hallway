@@ -602,6 +602,7 @@ function buildPond(scene, garden) {
     rocks.setColorAt(i, colour.setRGB(g, g * 0.98, g * 0.93));
   }
   scene.add(rocks);
+  loadPondRocks(scene, garden, rocks); // Millie's river rocks replace these when they load
 
   // Lily pads: flat green circles with a notch, floating on the water.
   const padGeometry = new THREE.CircleGeometry(0.28, 14, 0.3, Math.PI * 2 - 0.6);
@@ -699,6 +700,60 @@ function buildPond(scene, garden) {
     });
   }
   loadKoiModel();
+}
+
+// ---------- MILLIE'S RIVER ROCKS ----------
+// public/water/river-rocks.glb holds 8 different rocks (4 big, 4 small). We
+// ring the pond with copies of them using INSTANCING: one InstancedMesh per
+// rock shape draws every copy of that shape in a single go, so ~100 rocks
+// cost only 8 "draw calls" (one per shape). Each copy gets its own spot,
+// turn and size, so the ring doesn't look repeated.
+const ROCKS_FILE = '/water/river-rocks.glb';
+function loadPondRocks(scene, garden, oldRocks) {
+  const { centre, pondR } = garden;
+  const random = seededRandom(4242); // same ring of rocks on every visit
+  const between = (min, max) => min + random() * (max - min);
+  new GLTFLoader().loadAsync(ROCKS_FILE).then((gltf) => {
+    gltf.scene.updateMatrixWorld(true);
+    // 1. Make each rock a clean "unit" shape: its own turn and position baked
+    //    in, centred, sitting on y = 0, and 1 unit across.
+    const shapes = [];
+    gltf.scene.traverse((child) => {
+      if (!child.isMesh) return;
+      const geometry = child.geometry.clone().applyMatrix4(child.matrixWorld);
+      geometry.computeBoundingBox();
+      const b = geometry.boundingBox;
+      geometry.translate(-(b.min.x + b.max.x) / 2, -b.min.y, -(b.min.z + b.max.z) / 2);
+      const across = Math.max(b.max.x - b.min.x, b.max.z - b.min.z);
+      geometry.scale(1 / across, 1 / across, 1 / across);
+      shapes.push({ geometry, material: child.material, spots: [] });
+    });
+    if (!shapes.length) return;
+    // 2. Walk round the pond edge, dropping a rock every 0.3 to 0.5 units.
+    for (let a = 0; a < Math.PI * 2; ) {
+      const size = between(0.38, 0.62);
+      const r = pondR + between(-0.08, 0.12);
+      const pick = shapes[Math.floor(random() * shapes.length)];
+      pick.spots.push({ x: centre.x + Math.sin(a) * r, z: centre.z + Math.cos(a) * r, size, turn: random() * Math.PI * 2 });
+      a += (size * 0.75) / pondR; // the next rock goes just past this one (arc length = angle * radius)
+    }
+    // 3. One InstancedMesh per shape.
+    const dummy = new THREE.Object3D();
+    for (const shape of shapes) {
+      if (!shape.spots.length) continue;
+      const mesh = new THREE.InstancedMesh(shape.geometry, shape.material, shape.spots.length);
+      shape.spots.forEach((spot, i) => {
+        dummy.position.set(spot.x, -0.08, spot.z); // sunk a little, as if bedded into the bank
+        dummy.rotation.set(0, spot.turn, 0);
+        dummy.scale.set(spot.size, spot.size * between(0.7, 1), spot.size);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+      });
+      mesh.receiveShadow = true;
+      scene.add(mesh);
+    }
+    scene.remove(oldRocks); // out with the old lumpy stones
+  }).catch((error) => console.warn('River rocks failed, keeping the simple rocks:', error));
 }
 
 // ---------- MILLIE'S KOI MODEL ----------

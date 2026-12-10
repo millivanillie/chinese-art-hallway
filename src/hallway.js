@@ -267,7 +267,7 @@ function loadImage(slot, art, url, onFail) {
 //      when it's one of the 6 nearest to you (see `spotlights`).
 // Which places get lamps (Millie chose):
 const SPOTLIGHT_PLACES = ['siheyuan-simple', 'siheyuan', 'garden', 'indoor'];
-export const spotlights = []; // { lamp, target }: environment.js reads these
+export const spotlights = []; // { lamp, target, aimLocal }: environment.js reads these
 
 const lampMaterial = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.4, metalness: 0.6 });
 const bulbMaterial = new THREE.MeshBasicMaterial({ color: 0xfff4d8 }); // the lit glass at the lamp's mouth
@@ -295,7 +295,9 @@ const lightPoolMaterial = new THREE.MeshBasicMaterial({
   blending: THREE.AdditiveBlending, depthWrite: false,
 });
 
-function addSpotlight(mesh, w, h) {
+// aimLocal: the point the light aims at, measured from the picture's centre
+// (x across the wall, y up, z out from the wall). For a picture it's its middle.
+function addSpotlight(mesh, w, h, aimLocal = new THREE.Vector3(0, 0, 0), poolY = 0.1) {
   const lamp = new THREE.Group();
   // Same spot and turn as the picture (its front faces +z, up is +y).
   lamp.position.copy(mesh.position);
@@ -311,7 +313,9 @@ function addSpotlight(mesh, w, h) {
   // angle of the line from the lamp down to the picture.
   const can = new THREE.Group();
   can.position.set(0, LAMP_UP, LAMP_OUT);
-  can.rotation.x = -Math.atan2(LAMP_OUT, LAMP_UP); // lean the open end toward the wall
+  // Tip the can so its open end (pointing down) aims at aimLocal. atan2
+  // gives the angle of the line from the lamp to that point.
+  can.rotation.x = Math.atan2(aimLocal.z - LAMP_OUT, LAMP_UP - aimLocal.y);
   const body = new THREE.Mesh(lampCan, lampMaterial);
   const bulb = new THREE.Mesh(lampBulb, bulbMaterial);
   bulb.rotation.x = Math.PI / 2;           // face the circle down, out of the can's mouth
@@ -320,13 +324,22 @@ function addSpotlight(mesh, w, h) {
 
   // The pool of light, just in front of the picture and a bit bigger than it.
   const pool = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.9, h + 1.1), lightPoolMaterial);
-  pool.position.set(0, 0.1, 0.02);
+  pool.position.set(0, poolY, 0.02);
   pool.userData.noCastShadow = true;
 
   lamp.add(arm, can, pool);
   lamp.traverse((m) => (m.userData.noCastShadow = m.userData.noCastShadow || m === pool));
-  spotlights.push({ lamp: can, target: mesh });
+  spotlights.push({ lamp: can, target: lamp, aimLocal });
   return lamp;
+}
+
+// A lamp above a 3D MODEL (main.js calls this when a model takes a spot).
+// It hangs on the wall where the picture would have been, and aims down and
+// out at the model standing in front of the wall. The glow goes on the wall
+// behind the model.
+export function addModelSpotlight(slot) {
+  if (slot.lamp || slot.placement !== 'hung' || !SPOTLIGHT_PLACES.includes(slot.where)) return;
+  slot.lamp = addSpotlight(slot.mesh, 1.2, 1.2, new THREE.Vector3(0, -0.8, 1.0), -0.4);
 }
 
 // ---------- 10. Mounts ----------

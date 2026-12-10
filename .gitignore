@@ -6,3 +6,6 @@ dist
 .env.*.local
 # Over GitHub's 100 MB file limit, so it stays on this computer only.
 public/models/1942.206.glb
+# Downloaded update packs: their files get copied into src/, so the packs themselves aren't needed.
+*-update.zip
+move-the-model/

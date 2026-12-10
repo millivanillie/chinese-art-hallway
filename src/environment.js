@@ -266,7 +266,7 @@ function updateGallerySpots() {
     // so we work it out once and remember it.
     if (!s.world) {
       s.world = s.lamp.getWorldPosition(new THREE.Vector3());
-      s.aim = s.target.getWorldPosition(new THREE.Vector3());
+      s.aim = s.target.localToWorld(s.aimLocal.clone()); // the aim point, in the world
     }
     const dist = s.world.distanceToSquared(camera.position);
     if (dist < 225) spotOrder.push({ s, dist }); // within 15 units

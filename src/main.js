@@ -1,14 +1,13 @@
 // Step 3: a hallway made of eras, built from the data in periods.js.
 import * as THREE from 'three';
 import { DragLookControls } from './draglook.js'; // click-and-drag to look; the mouse stays free
-// OrbitControls: a camera that circles around a target point (used for inspect mode).
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { buildHallway, showArtwork, artMeshes, PIECES_PER_PERIOD, hallPosition, placeAt, constrainVisitor } from './hallway.js';
+import { buildHallway, showArtwork, artMeshes, PIECES_PER_PERIOD, hallPosition, placeAt, constrainVisitor, addModelSpotlight } from './hallway.js';
 import { fetchArtworksForPeriod, applyCuration, wait } from './api.js';
 import { PERIODS } from './periods.js';
 import { findModel, showModel, addRequiredModels } from './models.js';
 import { setupEnvironment, updateEnvironment } from './environment.js';
 import { buildTimeline } from './timeline.js';
+import { setupMusic } from './music.js';
 
 // SCENE
 const scene = new THREE.Scene();
@@ -59,6 +58,7 @@ async function loadAllArt() {
         if (model) {
           // In the round garden, a spot lives inside its own turned group (slot.parent).
           showModel(section.slots[i].parent ?? scene, section.slots[i], art, model); // a 3D model takes this spot
+          addModelSpotlight(section.slots[i]);              // with a gallery lamp above it
         } else {
           showArtwork(section.slots[i], art);             // otherwise, show the image
         }
@@ -70,6 +70,7 @@ async function loadAllArt() {
   }
 }
 loadAllArt(); // no await here: we start it and let the page carry on
+setupMusic(); // the Spotify player in the top-right corner (see music.js)
 
 // CONTROLS
 // The mouse is never captured: drag on the 3D view to look around, and the
@@ -234,60 +235,130 @@ function layoutInfoPanel() {
 }
 
 // ---------- INSPECT MODE ----------
-// Press F while looking at a 3D model: walking pauses, and OrbitControls lets
-// you drag to rotate around the model and scroll to zoom. Press F (or Esc) to go back.
+// Press F while looking at a 3D model: YOU stay still and the MODEL floats up
+// in front of you, so you can handle it like an object in your hands:
+//   drag            spin it (left/right) and tip it (up/down)
+//   right-drag      slide it around (two-finger drag on a trackpad)
+//   scroll          bring it closer or push it away
+//   F or Esc        it glides back onto its stand
 //
-// We have TWO control schemes, and only one may be active at a time:
-//   DragLookControls    = walking (dragging the mouse turns your head)
-//   OrbitControls       = inspecting (mouse drags the view around a target)
-const orbit = new OrbitControls(camera, renderer.domElement);
-orbit.enabled = false;      // off until you press F
-orbit.enableDamping = true; // smooth, gently slowing movement
-orbit.enablePan = false;    // no sliding sideways, only rotate and zoom
-orbit.minDistance = 0.6;    // how close you can zoom in...
-orbit.maxDistance = 4;      // ...and how far out
-// Creating OrbitControls turns the camera to face its default target, the point
-// (0, 0, 0) on the floor. That made you start the walk staring at the ground,
-// so we turn the camera back to face down the hallway.
-camera.rotation.set(0, 0, 0);
-orbit.maxPolarAngle = Math.PI / 2 - 0.05; // don't let the camera dip below the floor
-// (the "polar angle" is measured down from straight above: PI / 2 = level with the target)
-
+// How: we put the model inside a "turntable" group whose middle is the
+// model's middle. Turning the turntable turns the model around its own
+// centre (not around its feet). scene.attach() / parent.attach() move an
+// object to a new parent WITHOUT it jumping: three.js works out the new
+// local position so it stays in the same place in the world.
 const inspectHint = document.getElementById('inspect-hint');
 let inspecting = false;
-const savedPosition = new THREE.Vector3();   // where you stood before inspecting
-const savedRotation = new THREE.Quaternion(); // which way you were looking
-// (A Quaternion is how three.js stores a rotation. Think of it as "a direction to face".)
+let held = null;                 // the model being inspected and how to put it back
+const turntable = new THREE.Group();
+scene.add(turntable);
+const INSPECT_SPEED = 0.008;     // radians turned per pixel dragged
+const GLIDE_IN = 0.6;            // seconds to float up to you / back to the stand
+const tmpVec = new THREE.Vector3();
 
 function startInspecting(pivot) {
   inspecting = true;
-  savedPosition.copy(camera.position);
-  savedRotation.copy(camera.quaternion);
-
-  // Aim at the middle of the model: measure it with a Box3 and take its centre.
-  const centre = new THREE.Box3().setFromObject(pivot).getCenter(new THREE.Vector3());
-  orbit.target.copy(centre);
-
-  // Step 1.8 units away from the model, in the direction we're already standing.
-  const away = camera.position.clone().sub(centre).setLength(1.8);
-  camera.position.copy(centre).add(away);
-
   controls.unlock(); // dragging now turns the model instead of your head
-  orbit.enabled = true;
-  orbit.update();
+
+  // Measure the model to find its middle and size.
+  const box = new THREE.Box3().setFromObject(pivot);
+  const centre = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3()).length(); // corner-to-corner
+
+  // Remember EXACTLY where it lived, so it can go back.
+  held = {
+    pivot,
+    parent: pivot.parent,
+    position: pivot.position.clone(),
+    quaternion: pivot.quaternion.clone(),
+    home: centre.clone(),                // where its middle was in the world
+    distance: THREE.MathUtils.clamp(size * 1.1 + 0.3, 0.8, 4),
+    returning: false,
+    t: 0,
+  };
+  // Put the turntable at the model's middle, unturned, and move the model onto it.
+  turntable.position.copy(centre);
+  turntable.quaternion.identity();
+  turntable.attach(pivot);
+
   inspectHint.style.display = 'block';
   infoPanel.style.display = 'block'; // keep the artwork's info visible
 }
 
 function stopInspecting() {
-  inspecting = false;
-  orbit.enabled = false;
+  if (!held || held.returning) return;
+  held.returning = true; // the animation loop glides it home, then finishes
+  held.t = 0;
+  held.from = turntable.position.clone();
+  held.fromTurn = turntable.quaternion.clone();
   inspectHint.style.display = 'none';
-  // Put the camera back exactly where it was.
-  camera.position.copy(savedPosition);
-  camera.quaternion.copy(savedRotation);
-  controls.lock(); // back to walking
 }
+
+// Where the model floats: straight ahead of your eyes, `distance` away.
+function inFront(distance) {
+  return camera.getWorldDirection(tmpVec).multiplyScalar(distance).add(camera.position);
+}
+
+// Called every frame while inspecting.
+function updateInspecting(delta) {
+  held.t = Math.min(held.t + delta / GLIDE_IN, 1);
+  const ease = THREE.MathUtils.smoothstep(held.t, 0, 1);
+  if (!held.returning) {
+    // Floating up to you, then staying put (dragging changes held.offset).
+    if (held.t < 1) turntable.position.lerpVectors(held.home, inFront(held.distance), ease);
+    return;
+  }
+  // Gliding home: back to its old spot, and turned back to how it was
+  // (slerp = the in-between of two rotations, like lerp for turns).
+  turntable.position.lerpVectors(held.from, held.home, ease);
+  turntable.quaternion.slerpQuaternions(held.fromTurn, new THREE.Quaternion(), ease);
+  if (held.t === 1) {
+    // Home: give the model back to its old parent, exactly as it was.
+    held.parent.add(held.pivot);
+    held.pivot.position.copy(held.position);
+    held.pivot.quaternion.copy(held.quaternion);
+    held = null;
+    inspecting = false;
+    controls.lock(); // back to walking
+  }
+}
+
+// Mouse handling while inspecting. Left button spins, right button slides.
+const canvas = renderer.domElement;
+let dragButton = -1;
+canvas.addEventListener('contextmenu', (e) => { if (inspecting) e.preventDefault(); }); // no right-click menu
+canvas.addEventListener('pointerdown', (e) => {
+  if (!inspecting || !held || held.returning) return;
+  dragButton = e.button;
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointerup', () => (dragButton = -1));
+canvas.addEventListener('pointermove', (e) => {
+  if (dragButton === -1 || !held || held.returning) return;
+  const up = new THREE.Vector3(0, 1, 0);
+  const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+  if (dragButton === 0) {
+    // Spin around the up-down line, and tip around the line pointing to your right.
+    // rotateOnWorldAxis turns it around a direction in the WORLD, so "left"
+    // always means your left, however the model is already turned.
+    turntable.rotateOnWorldAxis(up, e.movementX * INSPECT_SPEED);
+    turntable.rotateOnWorldAxis(right, e.movementY * INSPECT_SPEED);
+  } else if (dragButton === 2) {
+    // Slide in the flat plane facing you. Further away = bigger moves.
+    const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+    const scale = held.distance * 0.0015;
+    turntable.position.addScaledVector(right, e.movementX * scale);
+    turntable.position.addScaledVector(camUp, -e.movementY * scale);
+  }
+});
+canvas.addEventListener('wheel', (e) => {
+  if (!inspecting || !held || held.returning) return;
+  e.preventDefault();
+  // Move along the line from your eyes to the model: scrolling up brings it closer.
+  const toModel = turntable.position.clone().sub(camera.position);
+  const d = THREE.MathUtils.clamp(toModel.length() * (1 + e.deltaY * 0.001), 0.4, 6);
+  turntable.position.copy(camera.position).add(toModel.setLength(d));
+}, { passive: false });
 
 window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyF') {
@@ -383,8 +454,8 @@ function animate() {
 
   if (inspecting) {
     updateEnvironment(now / 1000, currentSection().period.look, hallPosition(camera.position)); // sky, shadows, wind, dusk
-    orbit.update(); // needed every frame for the smooth "damping" effect
-    layoutInfoPanel(); // the model moves on screen as you orbit, so keep the text beside it
+    updateInspecting(delta); // the model floats to you, or glides home
+    if (held) layoutInfoPanel(); // the model moves on screen, so keep the text beside it
     renderer.render(scene, camera);
     requestAnimationFrame(animate);
     return; // skip walking, the era check and the info panel while inspecting

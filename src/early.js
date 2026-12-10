@@ -16,6 +16,9 @@ const POST_SPACING = BAY * 2; // matches the posts in siheyuan.js
 export const torchPositions = [];
 // Millie took the torches out (Dec 10). Change to true to bring them back.
 const SHOW_TORCHES = false;
+// Millie also took out the pebbles and puddles (Dec 10). true brings them back.
+const SHOW_PEBBLES = false;
+const SHOW_PUDDLES = false;
 const flames = [];
 
 // ---------- Canvas textures ----------
@@ -178,14 +181,14 @@ export function buildEarlyDetails(scene, zStart, zEnd, halfWidth, slots, seed) {
     pebbles.setColorAt(i, colour.setRGB(g * 1.1, g, g * 0.85)); // brownish-grey, like the earth around them
   }
   pebbles.userData.noCastShadow = true;
-  scene.add(pebbles);
+  if (SHOW_PEBBLES) scene.add(pebbles);
   for (let i = 0; i < 3; i++) { // puddles, mostly in the ruts where water collects
     const puddle = new THREE.Mesh(new THREE.CircleGeometry(1, 20), puddleMaterial);
     puddle.rotation.x = -Math.PI / 2;
     puddle.scale.set(rand(0.25, 0.5), rand(0.4, 0.9), 1);
     puddle.position.set(random() < 0.7 ? (random() < 0.5 ? -0.7 : 0.7) : rand(-1, 1), 0.004, zStart - rand(1, length - 1));
     puddle.userData.noCastShadow = true;
-    scene.add(puddle);
+    if (SHOW_PUDDLES) scene.add(puddle);
   }
   // Weeds: clumps of thin green blades along the bottom of each wall and in the middle of the road.
   const tufts = new THREE.InstancedMesh(tuftGeometry,
