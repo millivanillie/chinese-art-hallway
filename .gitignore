@@ -1,0 +1,8 @@
+node_modules
+dist
+.DS_Store
+# Private keys: never commit these.
+.env.local
+.env.*.local
+# Over GitHub's 100 MB file limit, so it stays on this computer only.
+public/models/1942.206.glb

@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Art History Hallway</title>
+    <!-- Fonts from Google Fonts: Bona Nova for headings, Inter for everything else.
+         "preconnect" starts the connection early so the fonts arrive faster. -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Bona+Nova:wght@400;700&family=Inter:wght@300;400;700&display=swap" rel="stylesheet" />
+    <style>
+      body { margin: 0; overflow: hidden; font-family: 'Inter', sans-serif; font-weight: 300; }
+      h1, h2, #era { font-family: 'Bona Nova', Georgia, serif; }
+      /* The start screen covers the whole window until you click it. */
+      #start {
+        position: fixed;
+        inset: 0;                     /* top, right, bottom, left all 0 = full screen */
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: rgba(0, 0, 0, 0.55);
+        color: white;
+        cursor: pointer;
+        text-align: center;
+      }
+      #start h1 {
+        margin: 0 0 6vh;
+        font-size: clamp(48px, 9vw, 130px); /* grows with the window, between 48 and 130px */
+        font-weight: 700;
+        line-height: 1;
+      }
+      #start p { margin: 0; font-size: clamp(16px, 1.9vw, 26px); line-height: 1.75; }
+      #start b { font-weight: 700; }
+      /* The era label, top-left corner. pointer-events: none lets clicks pass through it. */
+      #era {
+        position: fixed;
+        top: 16px;
+        left: 16px;
+        padding: 8px 14px;
+        background: rgba(0, 0, 0, 0.55);
+        color: white;
+        border-radius: 6px;
+        pointer-events: none;
+      }
+      /* The timeline: one clickable stop per era, along the bottom centre.
+         z-index 10 keeps it ON TOP of the start screen, so you can click it
+         at any time, because the mouse is always free. */
+      #timeline {
+        position: fixed;
+        bottom: 12px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;                /* stops in a row */
+        padding: 8px 10px 6px;
+        background: rgba(0, 0, 0, 0.55);
+        border-radius: 10px;
+        z-index: 10;
+      }
+      /* A thin line behind the dots, joining them like a timeline. */
+      #timeline::before {
+        content: '';
+        position: absolute;
+        left: 30px; right: 30px; top: 15px;
+        height: 2px;
+        background: rgba(255, 255, 255, 0.35);
+      }
+      #timeline .stop {
+        position: relative;           /* sits above the line */
+        width: 62px;
+        display: flex; flex-direction: column; align-items: center;
+        background: none; border: none; padding: 0;
+        color: #ddd; font: 11px/1.15 'Bona Nova', Georgia, serif;
+        cursor: pointer;
+      }
+      #timeline .dot {
+        width: 10px; height: 10px; margin-bottom: 4px;
+        border-radius: 50%;
+        background: #aaa;
+        border: 2px solid rgba(0, 0, 0, 0.6);
+      }
+      #timeline .label {
+        max-width: 58px;
+        text-align: center;
+        overflow: hidden;             /* long names are cut off with "…" (hover for the full name) */
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #timeline .stop:hover .dot { background: white; }
+      #timeline .stop:hover { color: white; }
+      /* The era you're in: a bigger gold dot and gold text. */
+      #timeline .stop.current { color: #f3c969; }
+      #timeline .stop.current .dot { background: #f3c969; transform: scale(1.4); }
+      /* The info panel: details of the artwork you're looking at, arranged
+         AROUND the middle of the screen (where the artwork is) like a museum label.
+         The whole panel covers the screen but ignores the mouse (pointer-events: none),
+         except the Material link. calc(50% + 170px) = "170px right of the middle". */
+      #info {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        color: white;
+        display: none;               /* hidden until you look at an artwork */
+        text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6); /* readable on bright scenery */
+      }
+      /* Two columns of text. main.js moves them every frame so they sit
+         BESIDE the artwork, never on top of it (see layoutInfoPanel). */
+      #info-left, #info-right {
+        position: absolute;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+      #info h2 { margin: 0 0 8px; font-size: 32px; font-weight: 700; line-height: 1.1; }
+      #info .meta { margin: 2px 0; font-size: 15px; color: #ddd; }
+      #info .dot { margin: 0 6px; }
+      #info a {
+        color: #ddd;
+        text-decoration: underline;
+        text-decoration-color: #5b7cfa; /* the blue underline from the design */
+        text-underline-offset: 3px;
+        pointer-events: auto;           /* the link can be clicked */
+      }
+      #info .box {
+        padding: 14px 16px;
+        background: rgba(20, 18, 16, 0.72);
+        line-height: 1.45;
+      }
+      #info-desc-box {
+        font-size: 16px;
+        overflow-y: auto;               /* long descriptions scroll inside the box */
+        pointer-events: auto;           /* so the mouse wheel can scroll it */
+      }
+      #info-fact-box { font-size: 15px; }
+      #info-fact-box h3 { margin: 0 0 4px; font-size: 16px; font-weight: 700; }
+      /* "Docked": the artwork fills the whole screen, so there's no free space.
+         The text moves to the screen edge and becomes see-through. */
+      #info.docked .box, #info.docked .header { background: rgba(20, 18, 16, 0.5); }
+      #info.docked .header { padding: 12px 16px; }
+      #info p { margin: 0; }
+      #info .hint { margin-top: 8px; color: #f3c969; font-size: 13px; }
+      /* The instructions shown at the top while inspecting a 3D model. */
+      #inspect-hint {
+        position: fixed; top: 16px; left: 50%;
+        transform: translateX(-50%);   /* centre it horizontally */
+        padding: 8px 16px;
+        background: rgba(0, 0, 0, 0.65); color: white;
+        border-radius: 6px; pointer-events: none;
+        display: none;
+      }
+      /* A small dot in the middle of the screen, so you know where you're aiming. */
+      #crosshair {
+        position: fixed; left: 50%; top: 50%;
+        width: 6px; height: 6px; margin: -3px 0 0 -3px;
+        background: white; border-radius: 50%;
+        opacity: 0.7; pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="start">
+      <h1>Art History Hallway</h1>
+      <p><b>Click</b> to start</p>
+      <p><b>W A S D</b> to walk</p>
+      <p><b>Click</b> and drag to look around</p>
+      <p><b>← →</b> or the timeline to jump between dynasties</p>
+      <p>Look at an artwork to see its details.</p>
+      <p><b>Press ‘F’</b> to inspect a 3D model</p>
+      <p><b>Press ‘E’</b> to open its museum page</p>
+    </div>
+    <div id="era"></div>
+    <div id="timeline"></div>
+    <div id="crosshair"></div>
+    <div id="inspect-hint">Drag to rotate · Scroll to zoom · Press F or Esc to go back</div>
+    <div id="info">
+      <div id="info-left">
+        <div class="header">
+          <h2 id="info-title"></h2>
+          <p class="meta" id="info-artist"></p>
+          <p class="meta"><span id="info-period"></span><span class="dot">•</span><a id="info-material" target="_blank" rel="noopener"></a></p>
+          <p class="meta" id="info-location"></p>
+          <p class="hint">Press E for the museum page<span id="info-inspect"> · F to inspect in 3D</span></p>
+        </div>
+        <div class="box" id="info-fact-box">
+          <h3>Did you know?</h3>
+          <p id="info-fact"></p>
+        </div>
+      </div>
+      <div id="info-right">
+        <div class="box" id="info-desc-box">
+          <p id="info-desc"></p>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

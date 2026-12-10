@@ -1,0 +1,18 @@
+ART HISTORY HALLWAY - fresh copy (Dec 10)
+
+1. Make the folder OUTSIDE iCloud:
+   Finder > Go > Home. Drag the "art-hallway-fresh" folder from this zip into your Home folder
+   (the one with your name and a house icon). NOT Desktop or Documents, because those sync to iCloud.
+
+2. Add the 3D models:
+   Open each "models-part-1.zip" ... "models-part-4.zip". Each makes a folder of .glb files.
+   Drag all the .glb files (not the folder) into:  art-hallway-fresh/public/models/
+   When you're done there should be 27 .glb files in there.
+
+3. In Terminal:
+   cd ~/art-hallway-fresh
+   npm install
+   npm run dev
+   Then open the http://localhost:5173 link it prints.
+
+Your old ~/art-hallway folder can stay where it is until you're happy with this one.

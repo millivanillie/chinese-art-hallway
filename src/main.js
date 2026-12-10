@@ -1,0 +1,432 @@
+// Step 3: a hallway made of eras, built from the data in periods.js.
+import * as THREE from 'three';
+import { DragLookControls } from './draglook.js'; // click-and-drag to look; the mouse stays free
+// OrbitControls: a camera that circles around a target point (used for inspect mode).
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { buildHallway, showArtwork, artMeshes, PIECES_PER_PERIOD, hallPosition, placeAt, constrainVisitor } from './hallway.js';
+import { fetchArtworksForPeriod, applyCuration, wait } from './api.js';
+import { PERIODS } from './periods.js';
+import { findModel, showModel, addRequiredModels } from './models.js';
+import { setupEnvironment, updateEnvironment } from './environment.js';
+import { buildTimeline } from './timeline.js';
+
+// SCENE
+const scene = new THREE.Scene();
+scene.background = new THREE.Color();
+// FOG fades far-away things into the background colour. It hides the edge of
+// the world and makes distance feel real. Fog(colour, nearDistance, farDistance)
+scene.fog = new THREE.Fog(0xffffff, 20, 80);
+
+// CAMERA: the visitor's eyes, at head height.
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+camera.position.set(0, 1.6, 0);
+
+// RENDERER
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// LIGHTS
+// A HemisphereLight is a softer, more natural "fill" light than AmbientLight:
+// light from above is sky-blue, light from below is earth-brown (bounced off
+// the ground). It's dimmer than before so the sun's shadows can show.
+scene.add(new THREE.HemisphereLight(0xdfe9f5, 0x6b5a45, 1.3));
+const sun = new THREE.DirectionalLight(0xfff1dc, 1.8); // warm sunlight
+sun.position.set(6, 24, 9); // (environment.js moves it along with you)
+scene.add(sun);
+
+// THE HALLWAY: one section per era. "sections" remembers where each starts and ends.
+const sections = buildHallway(scene, PERIODS);
+
+// SHADOWS, SKY AND WIND (see environment.js). Must come AFTER the hallway is built.
+setupEnvironment(scene, renderer, sun, camera, sections);
+
+// ARTWORK: ask the museum for each era's art, one era at a time, starting
+// with the first. The hallway is already visible while this runs, and each
+// piece appears as soon as its image arrives.
+async function loadAllArt() {
+  for (const section of sections) {
+    try {
+      const found = await fetchArtworksForPeriod(section.period, PIECES_PER_PERIOD);
+      // Apply your include / exclude choices from periods.js.
+      const curated = await applyCuration(section.period, found, PIECES_PER_PERIOD);
+      // Make sure any 3D models you assigned to this era are included.
+      const artworks = await addRequiredModels(section.period, curated, PIECES_PER_PERIOD);
+      console.log(`${section.period.name}: found ${artworks.length} artworks`, artworks);
+
+      artworks.forEach((art, i) => {
+        const model = findModel(art.accession);
+        if (model) {
+          // In the round garden, a spot lives inside its own turned group (slot.parent).
+          showModel(section.slots[i].parent ?? scene, section.slots[i], art, model); // a 3D model takes this spot
+        } else {
+          showArtwork(section.slots[i], art);             // otherwise, show the image
+        }
+      });
+    } catch (error) {
+      console.error(`Could not load art for ${section.period.name}`, error);
+    }
+    await wait(500); // a short pause between eras, to be polite to the museum
+  }
+}
+loadAllArt(); // no await here: we start it and let the page carry on
+
+// CONTROLS
+// The mouse is never captured: drag on the 3D view to look around, and the
+// cursor is free for the timeline, other tabs and other apps. No Esc needed.
+const controls = new DragLookControls(camera, renderer.domElement);
+const startScreen = document.getElementById('start');
+startScreen.addEventListener('click', () => controls.lock());
+controls.addEventListener('lock', () => (startScreen.style.display = 'none'));
+
+const keys = {};
+window.addEventListener('keydown', (e) => (keys[e.code] = true));
+window.addEventListener('keyup', (e) => (keys[e.code] = false));
+const SPEED = 4;
+
+// ---------- INFO PANEL ----------
+// A Raycaster shoots an invisible laser out of the camera and tells us
+// which objects it hits, nearest first. We aim it at the centre of the
+// screen (the crosshair) to find the artwork you're looking at.
+const raycaster = new THREE.Raycaster();
+raycaster.far = 5; // only "see" artworks within 5 units
+const screenCentre = new THREE.Vector2(0, 0); // (0, 0) = middle of the screen
+
+const infoPanel = document.getElementById('info');
+let lookedAtArt = null;  // the artwork currently shown in the panel
+let lookedAtMesh = null; // the 3D object the crosshair is on (used by inspect mode)
+
+// Put text into an element by its id, and hide the element if there's no text
+// (so an artwork without a location doesn't leave an empty line).
+function setText(id, text) {
+  const element = document.getElementById(id);
+  element.textContent = text || '';
+  element.style.display = text ? '' : 'none';
+}
+
+function updateInfoPanel() {
+  raycaster.setFromCamera(screenCentre, camera);
+  // Only test visible artworks (ones whose image has loaded).
+  const hits = raycaster.intersectObjects(artMeshes.filter((m) => m.visible));
+  lookedAtMesh = hits.length > 0 ? hits[0].object : null;
+  const art = lookedAtMesh ? lookedAtMesh.userData.art : null;
+
+  if (art === lookedAtArt) return; // nothing changed, so don't touch the page
+  lookedAtArt = art;
+
+  if (!art) {
+    infoPanel.style.display = 'none';
+    return;
+  }
+  // textContent (not innerHTML) puts text on the page safely: even if a museum's
+  // text contained HTML code, it would be shown as plain text, not run.
+  setText('info-title', art.title);
+  setText('info-artist', art.artist);
+  // "Time period • Material": the date and dynasty, then the material as a link.
+  setText('info-period', [art.date, art.period].filter(Boolean).join(' · '));
+  const material = document.getElementById('info-material');
+  material.textContent = art.technique || 'View on museum site';
+  material.href = art.pageUrl;
+  setText('info-location', art.location);
+  const desc = art.description || 'No description available.';
+  setText('info-desc', desc); // the whole description: its box scrolls if it's long
+  document.getElementById('info-desc-box').scrollTop = 0; // start at the top
+  // "Did you know?" only appears when the museum has a fact for this piece.
+  setText('info-fact', art.didYouKnow);
+  document.getElementById('info-fact-box').style.display = art.didYouKnow ? 'block' : 'none';
+  // Only 3D models can be inspected, so only show the F hint for them.
+  document.getElementById('info-inspect').style.display =
+    lookedAtMesh.userData.pivot ? 'inline' : 'none';
+  infoPanel.style.display = 'block';
+}
+
+// ---------- KEEPING THE TEXT OFF THE ARTWORK ----------
+// Every frame, work out WHERE the artwork is on the screen, then put the two
+// text columns in the free space beside it.
+//  1. Box3 = an invisible box around the artwork in the 3D world.
+//  2. .project(camera) turns each of its 8 corners into a screen position
+//     from -1 to 1 ("normalised device coordinates"), which we turn into pixels.
+//  3. The smallest rectangle around those 8 points is the artwork on screen.
+const leftColumn = document.getElementById('info-left');
+const rightColumn = document.getElementById('info-right');
+const artBox = new THREE.Box3();
+const corner = new THREE.Vector3();
+const GAP = 24;          // space between the artwork and the text, in pixels
+const EDGE = 16;         // space from the edge of the screen
+const MIN_WIDTH = 240;   // a column narrower than this is too squashed to read
+const MAX_WIDTH = 400;
+const BOTTOM = 96;       // keep clear of the timeline
+const TOP = 64;          // keep clear of the era label (top-left)
+
+function artworkOnScreen(object) {
+  artBox.setFromObject(object);
+  const w = window.innerWidth, h = window.innerHeight;
+  let left = w, right = 0, top = h, bottom = 0;
+  for (let i = 0; i < 8; i++) {
+    // i & 1, i & 2, i & 4 pick min or max for x, y, z: all 8 combinations.
+    corner.set(i & 1 ? artBox.max.x : artBox.min.x,
+               i & 2 ? artBox.max.y : artBox.min.y,
+               i & 4 ? artBox.max.z : artBox.min.z).project(camera);
+    if (corner.z > 1) return { left: 0, right: w, top: 0, bottom: h }; // a corner is behind you: it fills the view
+    const x = (corner.x + 1) / 2 * w, y = (1 - corner.y) / 2 * h;
+    left = Math.min(left, x); right = Math.max(right, x);
+    top = Math.min(top, y); bottom = Math.max(bottom, y);
+  }
+  return { left: Math.max(0, left), right: Math.min(w, right), top: Math.max(0, top), bottom: Math.min(h, bottom) };
+}
+
+// Put a column at x, with a width, centred beside the artwork (but on screen).
+function placeColumn(column, x, width, rect, below = null) {
+  const h = window.innerHeight;
+  column.style.left = `${x}px`;
+  column.style.width = `${width}px`;
+  column.style.maxHeight = `${h - TOP - BOTTOM}px`;
+  const height = column.offsetHeight; // measured AFTER setting the width
+  const centre = (rect.top + rect.bottom) / 2;
+  let top = below ?? centre - height / 2;
+  top = Math.max(TOP, Math.min(top, h - BOTTOM - height));
+  column.style.top = `${top}px`;
+  return top + height; // where this column ends (for stacking another under it)
+}
+
+function layoutInfoPanel() {
+  if (!lookedAtMesh || infoPanel.style.display === 'none') return;
+  const target = lookedAtMesh.userData.pivot ?? lookedAtMesh; // the whole model, or the painting
+  const rect = artworkOnScreen(target);
+  const w = window.innerWidth;
+  const leftSpace = rect.left - GAP - EDGE;        // free pixels left of the artwork
+  const rightSpace = w - rect.right - GAP - EDGE;  // free pixels right of it
+  const fit = (space) => Math.min(MAX_WIDTH, space);
+  const descBox = document.getElementById('info-desc-box');
+  descBox.style.maxHeight = ''; // let the column decide
+
+  infoPanel.classList.remove('docked');
+  if (leftSpace >= MIN_WIDTH && rightSpace >= MIN_WIDTH) {
+    // Room on BOTH sides: title + fun fact on the left, description on the right.
+    placeColumn(leftColumn, rect.left - GAP - fit(leftSpace), fit(leftSpace), rect);
+    placeColumn(rightColumn, rect.right + GAP, fit(rightSpace), rect);
+  } else if (Math.max(leftSpace, rightSpace) >= MIN_WIDTH) {
+    // Room on ONE side only: stack everything in that side's free space.
+    const onLeft = leftSpace >= rightSpace;
+    const width = fit(onLeft ? leftSpace : rightSpace);
+    const x = onLeft ? rect.left - GAP - width : rect.right + GAP;
+    const space = onLeft ? leftSpace : rightSpace;
+    if (space >= 2 * MIN_WIDTH + GAP) {
+      // Wide enough for two columns side by side.
+      const half = (Math.min(2 * MAX_WIDTH + GAP, space) - GAP) / 2;
+      const start = onLeft ? rect.left - GAP - (2 * half + GAP) : rect.right + GAP;
+      placeColumn(leftColumn, start, half, rect);
+      placeColumn(rightColumn, start + half + GAP, half, rect);
+    } else {
+      // One column: the description goes underneath, and scrolls if needed.
+      const end = placeColumn(leftColumn, x, width, rect, TOP);
+      descBox.style.maxHeight = `${Math.max(80, window.innerHeight - BOTTOM - end - GAP - 28)}px`;
+      placeColumn(rightColumn, x, width, rect, end + 16);
+    }
+  } else {
+    // The artwork fills the screen: there's no free space anywhere, so the text
+    // docks to the left edge and turns see-through. Step back to see it clearly.
+    infoPanel.classList.add('docked');
+    const end = placeColumn(leftColumn, EDGE, MAX_WIDTH - 60, rect, TOP);
+    descBox.style.maxHeight = `${Math.max(80, window.innerHeight - BOTTOM - end - GAP - 28)}px`;
+    placeColumn(rightColumn, EDGE, MAX_WIDTH - 60, rect, end + 16);
+  }
+}
+
+// ---------- INSPECT MODE ----------
+// Press F while looking at a 3D model: walking pauses, and OrbitControls lets
+// you drag to rotate around the model and scroll to zoom. Press F (or Esc) to go back.
+//
+// We have TWO control schemes, and only one may be active at a time:
+//   DragLookControls    = walking (dragging the mouse turns your head)
+//   OrbitControls       = inspecting (mouse drags the view around a target)
+const orbit = new OrbitControls(camera, renderer.domElement);
+orbit.enabled = false;      // off until you press F
+orbit.enableDamping = true; // smooth, gently slowing movement
+orbit.enablePan = false;    // no sliding sideways, only rotate and zoom
+orbit.minDistance = 0.6;    // how close you can zoom in...
+orbit.maxDistance = 4;      // ...and how far out
+// Creating OrbitControls turns the camera to face its default target, the point
+// (0, 0, 0) on the floor. That made you start the walk staring at the ground,
+// so we turn the camera back to face down the hallway.
+camera.rotation.set(0, 0, 0);
+orbit.maxPolarAngle = Math.PI / 2 - 0.05; // don't let the camera dip below the floor
+// (the "polar angle" is measured down from straight above: PI / 2 = level with the target)
+
+const inspectHint = document.getElementById('inspect-hint');
+let inspecting = false;
+const savedPosition = new THREE.Vector3();   // where you stood before inspecting
+const savedRotation = new THREE.Quaternion(); // which way you were looking
+// (A Quaternion is how three.js stores a rotation. Think of it as "a direction to face".)
+
+function startInspecting(pivot) {
+  inspecting = true;
+  savedPosition.copy(camera.position);
+  savedRotation.copy(camera.quaternion);
+
+  // Aim at the middle of the model: measure it with a Box3 and take its centre.
+  const centre = new THREE.Box3().setFromObject(pivot).getCenter(new THREE.Vector3());
+  orbit.target.copy(centre);
+
+  // Step 1.8 units away from the model, in the direction we're already standing.
+  const away = camera.position.clone().sub(centre).setLength(1.8);
+  camera.position.copy(centre).add(away);
+
+  controls.unlock(); // dragging now turns the model instead of your head
+  orbit.enabled = true;
+  orbit.update();
+  inspectHint.style.display = 'block';
+  infoPanel.style.display = 'block'; // keep the artwork's info visible
+}
+
+function stopInspecting() {
+  inspecting = false;
+  orbit.enabled = false;
+  inspectHint.style.display = 'none';
+  // Put the camera back exactly where it was.
+  camera.position.copy(savedPosition);
+  camera.quaternion.copy(savedRotation);
+  controls.lock(); // back to walking
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'KeyF') {
+    if (inspecting) stopInspecting();
+    else if (controls.isLocked && lookedAtMesh?.userData.pivot) {
+      startInspecting(lookedAtMesh.userData.pivot);
+    }
+  }
+  if (e.code === 'Escape' && inspecting) stopInspecting();
+});
+
+// Press E while looking at an artwork to open its museum web page in a new tab.
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'KeyE' && lookedAtArt?.pageUrl) {
+    window.open(lookedAtArt.pageUrl, '_blank');
+  }
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// Which era is the visitor standing in? Find the section whose start and
+// end surround the camera's z position.
+// In the round garden your real z isn't your place in history, so we ask
+// hallway.js to translate your position into "hallway z" (see garden.js).
+function currentSection() {
+  const z = hallPosition(camera.position);
+  return sections.find((s) => z <= s.zStart && z > s.zEnd) ?? sections[0];
+}
+
+// The era label in the corner.
+const eraLabel = document.getElementById('era');
+let shownPeriodId = null;
+
+// ---------- TIMELINE: jump between eras ----------
+// A jump doesn't teleport you: it GLIDES you there in 1 second, so you see
+// the eras rush past. A glide remembers where it started, where it's going,
+// and how long it has been running.
+const GLIDE_SECONDS = 1;
+let glide = null; // null = not gliding right now
+
+function jumpToEra(index) {
+  if (inspecting) return;                           // not while inspecting a model
+  index = THREE.MathUtils.clamp(index, 0, sections.length - 1);
+  // Just inside the era's entrance. placeAt turns a hallway z into a real
+  // spot, and which way to face (down the hall, or along the garden path).
+  const target = placeAt(sections[index].zStart - 1.5);
+  glide = {
+    fromX: camera.position.x, fromZ: camera.position.z,
+    toX: target.x, toZ: target.z,
+    time: 0,
+  };
+  camera.rotation.set(0, target.yaw, 0);            // face the way you'll walk
+  if (!controls.isLocked) controls.lock();          // clicking the timeline also resumes walking
+}
+
+// Build the timeline bar. Clicking a stop calls jumpToEra with its number.
+const highlightEra = buildTimeline(sections, jumpToEra);
+
+// ← and → arrow keys: previous / next era.
+window.addEventListener('keydown', (e) => {
+  if (!controls.isLocked) return; // only while walking
+  const here = sections.indexOf(currentSection());
+  if (e.code === 'ArrowRight') jumpToEra(here + 1);
+  if (e.code === 'ArrowLeft') jumpToEra(here - 1);
+});
+
+// Called every frame while a glide is running.
+function updateGlide(delta) {
+  glide.time += delta;
+  const t = Math.min(glide.time / GLIDE_SECONDS, 1); // 0 at the start ... 1 at the end
+  // "Ease in-out": start slowly, speed up, slow down at the end, instead of
+  // a sudden start and stop. smoothstep turns a straight 0-to-1 into an S-curve.
+  const eased = THREE.MathUtils.smoothstep(t, 0, 1);
+  camera.position.z = THREE.MathUtils.lerp(glide.fromZ, glide.toZ, eased);
+  camera.position.x = THREE.MathUtils.lerp(glide.fromX, glide.toX, eased);
+  if (t === 1) glide = null; // arrived
+}
+
+// When the era changes, the sky and fog colours glide to the new era's colours
+// instead of snapping. lerp = "linear interpolation" = move part of the way there.
+const targetSky = new THREE.Color();
+
+// ANIMATION LOOP
+let lastTime = performance.now();
+function animate() {
+  const now = performance.now();
+  const delta = (now - lastTime) / 1000;
+  lastTime = now;
+
+  if (inspecting) {
+    updateEnvironment(now / 1000, currentSection().period.look, hallPosition(camera.position)); // sky, shadows, wind, dusk
+    orbit.update(); // needed every frame for the smooth "damping" effect
+    layoutInfoPanel(); // the model moves on screen as you orbit, so keep the text beside it
+    renderer.render(scene, camera);
+    requestAnimationFrame(animate);
+    return; // skip walking, the era check and the info panel while inspecting
+  }
+
+  if (glide) {
+    updateGlide(delta);       // gliding to another era: the keys are ignored until we arrive
+  } else if (controls.isLocked) {
+    const step = SPEED * delta;
+    if (keys['KeyW']) controls.moveForward(step);
+    if (keys['KeyS']) controls.moveForward(-step);
+    if (keys['KeyD']) controls.moveRight(step);
+    if (keys['KeyA']) controls.moveRight(-step);
+  }
+
+  const section = currentSection();
+  const look = section.period.look;
+
+  // Keep the visitor where they may walk: between the walls, through the
+  // moon gates' circles, and on the garden's paths (see hallway.js).
+  if (!glide) constrainVisitor(camera.position, look);
+
+  // Update the label only when the era actually changes (not 60 times a second).
+  if (section.period.id !== shownPeriodId) {
+    shownPeriodId = section.period.id;
+    eraLabel.textContent = `${section.period.name} · ${section.period.years}`;
+    highlightEra(section.period.id); // light up this era on the timeline
+    targetSky.set(look.sky);
+    scene.fog.near = look.fogNear;
+    scene.fog.far = look.fogFar;
+  }
+  // Glide 3% of the way to the target colour each frame.
+  scene.background.lerp(targetSky, 0.03);
+  scene.fog.color.copy(scene.background); // fog matches the sky, so it blends in
+
+  // Sky, shadows, wind and dusk (see environment.js). It comes AFTER the
+  // fog line above, because at dusk it tints the fog orange.
+  updateEnvironment(now / 1000, look, hallPosition(camera.position));
+
+  updateInfoPanel();
+  layoutInfoPanel();
+  renderer.render(scene, camera);
+  requestAnimationFrame(animate);
+}
+animate();
