@@ -1,4 +1,5 @@
 // Step 3: a hallway made of eras, built from the data in periods.js.
+import './assets.js'; // must be first: says where the big 3D files load from (see assets.js)
 import * as THREE from 'three';
 import { DragLookControls } from './draglook.js'; // click-and-drag to look; the mouse stays free
 import { buildHallway, showArtwork, artMeshes, PIECES_PER_PERIOD, hallPosition, placeAt, constrainVisitor, addModelSpotlight } from './hallway.js';
@@ -256,7 +257,21 @@ const INSPECT_SPEED = 0.008;     // radians turned per pixel dragged
 const GLIDE_IN = 0.6;            // seconds to float up to you / back to the stand
 const tmpVec = new THREE.Vector3();
 
-function startInspecting(pivot) {
+// The layer number for "the thing in your hands" (see renderFrame below).
+const HELD_LAYER = 1;
+
+// Put every part of an object on ONE layer only (layers.set), or back on layer 0.
+function setLayer(object, layer) {
+  object.traverse((child) => child.layers.set(layer));
+}
+
+function startInspecting(mesh) {
+  // Climb up from the mesh you looked at to the whole artwork: the child of
+  // the pivot that holds it. The commode table is a DIFFERENT child of the
+  // pivot, so it stays on the floor; you only pick up the artwork.
+  let pivot = mesh;
+  while (pivot.parent && pivot.parent !== mesh.userData.pivot) pivot = pivot.parent;
+
   inspecting = true;
   controls.unlock(); // dragging now turns the model instead of your head
 
@@ -280,6 +295,11 @@ function startInspecting(pivot) {
   turntable.position.copy(centre);
   turntable.quaternion.identity();
   turntable.attach(pivot);
+
+  // Move the held artwork onto its own layer so renderFrame can draw it LAST,
+  // on top of everything. Lights must see that layer too, or it would go dark.
+  setLayer(pivot, HELD_LAYER);
+  scene.traverse((child) => { if (child.isLight) child.layers.enable(HELD_LAYER); });
 
   inspectHint.style.display = 'block';
   infoPanel.style.display = 'block'; // keep the artwork's info visible
@@ -314,6 +334,7 @@ function updateInspecting(delta) {
   turntable.quaternion.slerpQuaternions(held.fromTurn, new THREE.Quaternion(), ease);
   if (held.t === 1) {
     // Home: give the model back to its old parent, exactly as it was.
+    setLayer(held.pivot, 0); // back to the normal layer: walls can hide it again
     held.parent.add(held.pivot);
     held.pivot.position.copy(held.position);
     held.pivot.quaternion.copy(held.quaternion);
@@ -364,7 +385,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyF') {
     if (inspecting) stopInspecting();
     else if (controls.isLocked && lookedAtMesh?.userData.pivot) {
-      startInspecting(lookedAtMesh.userData.pivot);
+      startInspecting(lookedAtMesh);
     }
   }
   if (e.code === 'Escape' && inspecting) stopInspecting();
@@ -445,6 +466,33 @@ function updateGlide(delta) {
 // instead of snapping. lerp = "linear interpolation" = move part of the way there.
 const targetSky = new THREE.Color();
 
+// DRAWING A FRAME
+// Normally one render draws everything. While you hold an artwork we draw
+// in TWO passes, the way games draw the sword in your hand:
+//   1. the world (layer 0) as usual;
+//   2. clear the DEPTH buffer, then draw only the held artwork (layer 1).
+// The depth buffer is how the GPU remembers "what is closest" at each pixel,
+// so a wall in front of the model normally hides it. Wiping that memory
+// before pass 2 means nothing in the world can cover the model, so it can
+// never look like it is inside a wall, however you spin, slide or zoom it.
+function renderFrame() {
+  if (!inspecting) {
+    renderer.render(scene, camera);
+    return;
+  }
+  camera.layers.set(0);                 // pass 1: the world
+  renderer.render(scene, camera);
+  renderer.autoClear = false;           // keep pass 1's picture
+  renderer.clearDepth();                // forget what was "in front"
+  const sky = scene.background;
+  scene.background = null;              // don't paint the sky over pass 1
+  camera.layers.set(HELD_LAYER);        // pass 2: just the artwork
+  renderer.render(scene, camera);
+  scene.background = sky;
+  renderer.autoClear = true;
+  camera.layers.set(0);
+}
+
 // ANIMATION LOOP
 let lastTime = performance.now();
 function animate() {
@@ -456,7 +504,7 @@ function animate() {
     updateEnvironment(now / 1000, currentSection().period.look, hallPosition(camera.position)); // sky, shadows, wind, dusk
     updateInspecting(delta); // the model floats to you, or glides home
     if (held) layoutInfoPanel(); // the model moves on screen, so keep the text beside it
-    renderer.render(scene, camera);
+    renderFrame();
     requestAnimationFrame(animate);
     return; // skip walking, the era check and the info panel while inspecting
   }
@@ -497,7 +545,7 @@ function animate() {
 
   updateInfoPanel();
   layoutInfoPanel();
-  renderer.render(scene, camera);
+  renderFrame();
   requestAnimationFrame(animate);
 }
 animate();

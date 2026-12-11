@@ -1,0 +1,28 @@
+# netlify.toml: tells Netlify how to build and serve the site.
+# Netlify reads this file automatically each time you push to GitHub.
+
+[build]
+  # Build the site with Vite, then delete the big 3D files from the result:
+  # the site loads those from GitHub instead (see src/assets.js).
+  command = "npm run build && rm -rf dist/models dist/water dist/trees"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"   # Vite needs a recent version of Node
+
+# PROXY: the same job vite.config.js does on your computer. The museum doesn't
+# allow browsers to fetch from it directly, so Netlify's server fetches for us.
+# status = 200 means "quietly fetch it and pass it back" (not a redirect).
+[[redirects]]
+  from = "/cma-api/*"
+  to = "https://openaccess-api.clevelandart.org/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/cma-images/*"
+  to = "https://openaccess-cdn.clevelandart.org/:splat"
+  status = 200
+  force = true
+
+# /spotify-token is handled by netlify/functions/spotify-token.mjs
