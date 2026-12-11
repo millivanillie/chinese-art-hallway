@@ -11,12 +11,19 @@
 // If you're logged in to Spotify in this browser, full songs play.
 // If not, Spotify plays 30-second previews.
 
-import { searchChineseInstrumental } from './spotify.js';
+import { searchChineseInstrumental, getAlbumTracks } from './spotify.js';
+
+// ---------- CHOOSE THE MUSIC ----------
+// To play ONE album: in Spotify, open the album, click ··· > Share >
+// Copy link to album, and paste the link between the quotes below.
+// It plays in order from track 1, then starts again from the top.
+// Leave it empty ('') to play a shuffled mix from Spotify searches instead.
+const ALBUM = 'https://open.spotify.com/album/5cHmlBt7YeRbqOutfVFHrG?highlight=spotify:track:3CniSPQIQdTks5wcsFPLwQ';
 
 const box = document.getElementById('music');
 const status = document.getElementById('music-status');
 
-let tracks = [];       // the search results
+let tracks = [];       // the tracks to play (album or search results)
 let current = 0;       // which track is playing
 let controller = null; // Spotify's player, once it's ready
 let advancing = false; // stops us skipping two tracks at once
@@ -61,14 +68,15 @@ export async function setupMusic() {
     // Ask Spotify for tracks and load its player script at the same time.
     // Promise.all waits for both IOUs.
     const [found, IFrameAPI] = await Promise.all([
-      searchChineseInstrumental(),
+      ALBUM ? getAlbumTracks(ALBUM) : searchChineseInstrumental(),
       whenSpotifyScriptLoads(),
     ]);
     if (found.length === 0) {
       status.textContent = 'No tracks found';
       return;
     }
-    tracks = shuffle(found);
+    // An album plays in its own order; the search mix is shuffled.
+    tracks = ALBUM ? found : shuffle(found);
 
     // createController swaps the empty #music-player div for Spotify's player.
     const options = { uri: tracks[0].uri, width: '100%', height: 80 };

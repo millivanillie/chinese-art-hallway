@@ -49,10 +49,15 @@ export const MODELS = [
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { HALL_WIDTH, LEAN_OFFSET, artMeshes, showArtwork } from './hallway.js';
 import { fetchArtworkByAccession } from './api.js';
 
 const gltfLoader = new GLTFLoader(); // reads .glb and .gltf files
+// The shrunk models store their shapes "meshopt-compressed" (packed tightly).
+// The decoder is the little program that unpacks them again. Without this
+// line, the shrunk .glb files would fail to load.
+gltfLoader.setMeshoptDecoder(MeshoptDecoder);
 const objLoader = new OBJLoader();   // reads .obj files
 
 // ---------- The commode table ----------
@@ -102,13 +107,53 @@ export async function addRequiredModels(period, artworks, max) {
   return list.slice(0, period.pieces ?? max); // an era's own `pieces` (periods.js) wins
 }
 
-// Load a model file and stand it in a slot's spot, in place of the image.
-export function showModel(scene, slot, art, model) {
+// ---------- Lazy loading ----------
+// Loading all 27 models when the page opens made the site slow. Instead,
+// showModel() only puts an empty "pivot" in the right spot and adds it to a
+// waiting list. Every frame, updateModelLoading() checks which waiting models
+// are now close to the visitor and loads those, nearest first.
+const LOAD_DISTANCE = 30; // start loading when the visitor is this close (units)
+const MAX_AT_ONCE = 2;    // how many models may download at the same time
+const waiting = [];       // models placed but not loaded yet
+let loadingNow = 0;       // how many are downloading right now
+const tmpPos = new THREE.Vector3();
+
+// Put a model's spot in the hallway. The model itself loads later, when the
+// visitor comes near (see updateModelLoading below).
+export function showModel(parent, slot, art, model) {
+  // PLACE: an empty "pivot" group at the slot. Indoors: on the floor near the
+  // wall. Outdoors: in the grass. The model goes inside it once it has loaded.
+  const pivot = new THREE.Group();
+  const x = slot.placement === 'hung' ? HALL_WIDTH / 2 - 0.8 : HALL_WIDTH / 2 + LEAN_OFFSET;
+  pivot.position.set(slot.side * x, 0, slot.z);
+  pivot.rotation.y = -slot.side * Math.PI / 2; // face the path, like the images
+  parent.add(pivot);
+  waiting.push({ pivot, slot, art, model });
+}
+
+// Called every frame from main.js. Cheap: it only measures distances.
+export function updateModelLoading(camera) {
+  if (waiting.length === 0 || loadingNow >= MAX_AT_ONCE) return;
+  // Find the closest waiting model. getWorldPosition works everywhere,
+  // even inside the round garden's turned groups.
+  let nearest = -1;
+  let nearestDistance = Infinity;
+  waiting.forEach((entry, i) => {
+    const d = entry.pivot.getWorldPosition(tmpPos).distanceTo(camera.position);
+    if (d < nearestDistance) { nearestDistance = d; nearest = i; }
+  });
+  if (nearestDistance > LOAD_DISTANCE) return; // nothing close enough yet
+  const [entry] = waiting.splice(nearest, 1); // take it off the waiting list
+  loadingNow++;
+  loadModel(entry).finally(() => loadingNow--); // finally = whether it worked or not
+}
+
+// Load one model file into its pivot.
+function loadModel({ pivot, slot, art, model }) {
   const isObj = model.file.toLowerCase().endsWith('.obj');
   const loader = isObj ? objLoader : gltfLoader;
 
-  loader.load(
-    model.file,
+  return loader.loadAsync(model.file).then(
     (result) => {
       // GLTFLoader gives { scene: ... }; OBJLoader gives the object directly.
       const object = isObj ? result : result.scene;
@@ -127,14 +172,8 @@ export function showModel(scene, slot, art, model) {
       const centre = box.getCenter(new THREE.Vector3());
       object.position.set(-centre.x, -box.min.y, -centre.z);
 
-      // 3. PLACE: put it inside a "pivot" group, and move the group to the slot.
-      //    Indoors: on the floor near the wall. Outdoors: in the grass.
-      const pivot = new THREE.Group();
+      // 3. PLACE: into the pivot that showModel() already put at the slot.
       pivot.add(object);
-      const x = slot.placement === 'hung' ? HALL_WIDTH / 2 - 0.8 : HALL_WIDTH / 2 + LEAN_OFFSET;
-      pivot.position.set(slot.side * x, 0, slot.z);
-      pivot.rotation.y = -slot.side * Math.PI / 2; // face the path, like the images
-      scene.add(pivot);
 
       // ON A TABLE: lift the artwork up to the tabletop and put a copy of the
       // commode underneath. The table is added to the pivot, NOT to artMeshes,
@@ -156,7 +195,6 @@ export function showModel(scene, slot, art, model) {
         }
       });
     },
-    undefined, // (no download-progress updates needed)
     (error) => {
       // If the model fails, show the artwork's image instead, so the spot isn't empty.
       console.error('Model failed:', model.file, error);

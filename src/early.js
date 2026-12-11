@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { SIHEYUAN_WALL_HEIGHT } from './siheyuan.js';
 import { seededRandom } from './trees.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const BAY = 2.4;
 const POST_SPACING = BAY * 2; // matches the posts in siheyuan.js
@@ -19,6 +20,8 @@ const SHOW_TORCHES = false;
 // Millie also took out the pebbles and puddles (Dec 10). true brings them back.
 const SHOW_PEBBLES = false;
 const SHOW_PUDDLES = false;
+// Ivy taken out too (Dec 10, Millie: "not working well here"). true brings it back.
+const SHOW_IVY = false;
 const flames = [];
 
 // ---------- Canvas textures ----------
@@ -121,6 +124,16 @@ export function buildEarlyDetails(scene, zStart, zEnd, halfWidth, slots, seed) {
   }
   // Is there an artwork near this spot on this side? (Keep objects clear of them.)
   const nearArt = (side, z) => slots.some((s) => s.side === side && Math.abs(s.z - z) < 0.9);
+
+  // IVY: patches hanging down the walls from under the thatch, kept clear
+  // of the artworks (a picture needs a gap of 1.4 either side).
+  for (const side of [-1, 1]) {
+    for (let z = zStart - rand(0.8, 2); z > zEnd + 0.8; z -= rand(1.5, 2.8)) {
+      if (slots.some((s) => s.side === side && Math.abs(s.z - z) < 1.5)) continue;
+      ivySpots.push({ x: side * (halfWidth - 0.02), z, side, size: rand(0.8, 1.1), flip: random() < 0.5 });
+    }
+  }
+  if (SHOW_IVY) loadIvy(scene);
 
   // 11. THATCH: a thick, sloping straw roof edge along the top of each wall,
   //     hanging out over the road, with a rounded ridge on top.
@@ -292,6 +305,56 @@ function addFirewood(scene, side, x, z, random) {
       scene.add(log);
     }
   }
+}
+
+// ---------- IVY (Millie's model) ----------
+// public/models/ivy.glb is ivy hanging over the top of a wall. The original
+// was 616,000 triangles and came with its own wall block; the block was
+// removed and the stems simplified, leaving 40,000 triangles. Every patch
+// on every early wall is drawn with INSTANCING (one InstancedMesh for the
+// stems and one for the leaves), so 30 patches cost 2 draw calls.
+const IVY_FILE = '/models/ivy.glb';
+// In the model, the wall it grew on had its top front edge here. We shift
+// the ivy so that edge sits at (0, 0, 0), then place (0, 0, 0) at the top of
+// our wall's inner face. +z in the model points away from the wall.
+const IVY_ANCHOR = new THREE.Vector3(-0.42, 4.81, 2.0);
+const ivySpots = [];
+let ivyLoading = false;
+function loadIvy(scene) {
+  if (ivyLoading) return; // every era calls this; load once
+  ivyLoading = true;
+  new GLTFLoader().loadAsync(IVY_FILE).then((gltf) => {
+    gltf.scene.updateMatrixWorld(true);
+    const dummy = new THREE.Object3D();
+    gltf.scene.traverse((child) => {
+      if (!child.isMesh) return;
+      const geometry = child.geometry.clone().applyMatrix4(child.matrixWorld);
+      geometry.translate(-IVY_ANCHOR.x, -IVY_ANCHOR.y, -IVY_ANCHOR.z);
+      const material = child.material;
+      // Leaf pictures have see-through gaps: use alphaTest (cut-out), not
+      // blending, so they sort correctly and cast leafy shadows.
+      if (material.transparent) { material.transparent = false; material.alphaTest = 0.5; material.depthWrite = true; }
+      // The walls are often in shade, where dark leaves vanish against dark
+      // planks. A little self-glow from the leaf picture keeps them readable.
+      if (material.alphaTest > 0 && material.map) {
+        material.emissive = new THREE.Color(0xffffff);
+        material.emissiveMap = material.map;
+        material.emissiveIntensity = 0.3;
+      }
+      material.side = THREE.DoubleSide;
+      const mesh = new THREE.InstancedMesh(geometry, material, ivySpots.length);
+      ivySpots.forEach((spot, i) => {
+        dummy.position.set(spot.x, SIHEYUAN_WALL_HEIGHT - 0.04, spot.z);
+        // Turn it so the model's +z (away from its wall) points to the road.
+        dummy.rotation.set(0, -spot.side * Math.PI / 2, 0);
+        dummy.scale.set(spot.flip ? -spot.size : spot.size, spot.size, spot.size); // a mirror image for variety
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+      });
+      mesh.frustumCulled = false; // the patches are spread along the whole hallway
+      scene.add(mesh);
+    });
+  }).catch((error) => console.warn('Ivy model failed to load:', error));
 }
 
 // ---------- EVERY FRAME ----------

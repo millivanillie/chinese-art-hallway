@@ -23,6 +23,7 @@ function forward(prefix, target) {
 // page asks our server for /spotify-token; the server reads the keys from
 // .env.local, trades them with Spotify for a temporary access token
 // (good for 1 hour), and hands back only that token.
+// (On the live site, netlify/functions/spotify-token.mjs does the same job.)
 function spotifyToken(env) {
   let cached = null; // { token, expiresAt }, reused until it's nearly expired
 
@@ -74,6 +75,9 @@ export default defineConfig(({ mode }) => {
       proxy: {
         '/cma-api': forward('/cma-api', 'https://openaccess-api.clevelandart.org'),
         '/cma-images': forward('/cma-images', 'https://openaccess-cdn.clevelandart.org'),
+        // The Met (Metropolitan Museum), used for the Republic and People's Republic rooms:
+        '/met-api': forward('/met-api', 'https://collectionapi.metmuseum.org'),
+        '/met-images': forward('/met-images', 'https://images.metmuseum.org'),
       },
     },
   };

@@ -16,12 +16,37 @@ async function getToken() {
 // Call any Spotify endpoint, e.g. spotifyGet('/search', { q: 'guzheng', type: 'playlist' }).
 export async function spotifyGet(path, params = {}) {
   const token = await getToken();
-  const query = new URLSearchParams(params);
-  const response = await fetch(`${SPOTIFY_API}${path}?${query}`, {
+  const query = new URLSearchParams(params).toString();
+  const url = query ? `${SPOTIFY_API}${path}?${query}` : `${SPOTIFY_API}${path}`;
+  const response = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!response.ok) throw new Error(`Spotify said ${response.status}`);
   return response.json();
+}
+
+// Get every track on one album, in order. `link` can be a whole Spotify album
+// link (https://open.spotify.com/album/2mA8KhAEY17NWwe92nWd3n?si=...) or just the ID.
+export async function getAlbumTracks(link) {
+  // The ID is the part after "album/" and before any "?". If there's no
+  // "album/", assume we were given the ID itself.
+  const id = link.includes('album/') ? link.split('album/')[1].split('?')[0] : link.trim();
+  const album = await spotifyGet(`/albums/${id}`);
+  const items = [...album.tracks.items];
+  // Spotify sends 50 tracks at a time; `next` is the address of the next 50, if any.
+  let next = album.tracks.next;
+  while (next) {
+    const page = await spotifyGet(next.replace(SPOTIFY_API, ''));
+    items.push(...page.items);
+    next = page.next;
+  }
+  return items.map((track) => ({
+    title: track.name,
+    artist: track.artists.map((a) => a.name).join(', '),
+    album: album.name,
+    spotifyUrl: track.external_urls.spotify,
+    uri: track.uri,
+  }));
 }
 
 // Spotify gives at most 10 results per search, so we run one search per

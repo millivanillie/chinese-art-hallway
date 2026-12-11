@@ -25,4 +25,17 @@
   status = 200
   force = true
 
+# The Met (Metropolitan Museum), used for the Republic and People's Republic rooms.
+[[redirects]]
+  from = "/met-api/*"
+  to = "https://collectionapi.metmuseum.org/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/met-images/*"
+  to = "https://images.metmuseum.org/:splat"
+  status = 200
+  force = true
+
 # /spotify-token is handled by netlify/functions/spotify-token.mjs

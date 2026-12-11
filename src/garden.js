@@ -40,6 +40,9 @@ const pick = (list) => list[Math.floor(random() * list.length)];
 
 // Everything that moves every frame (koi), filled in by the builders below.
 const koi = [];
+// How fast the koi swim: 1 = the old speed. 0.6 = 40% slower (Millie, Dec 11).
+// The tail beats slow down to match, so they don't look like they're paddling hard to go nowhere.
+const KOI_SPEED = 0.6;
 
 // ---------- BUILD ----------
 //   sections:  the garden eras' sections (virtual zStart / zEnd)
@@ -637,8 +640,11 @@ function buildPond(scene, garden) {
   const centreMaterial = new THREE.MeshStandardMaterial({ color: 0xe8c840 });
   const stemMaterial = new THREE.MeshStandardMaterial({ color: 0x4a6a2a });
   const leafMaterial = new THREE.MeshStandardMaterial({ color: 0x4d7f34, side: THREE.DoubleSide });
+  const codeFlowers = []; // swapped for Millie's water lilies when they load
+  const lilySpots = [];   // which pads get a flower
   for (let i = 0; i < 16 && i < padSpots.length; i++) {
     const [x, z] = padSpots[i * 3 % padSpots.length];
+    lilySpots.push(i * 3 % padSpots.length);
     const flower = new THREE.Group();
     const material = pick(petalMaterials);
     for (let k = 0; k < 10; k++) { // two rings of petals, the inner ring more upright
@@ -654,12 +660,15 @@ function buildPond(scene, garden) {
     const raised = random() < 0.4; // some flowers stand on a stem above the water
     flower.position.copy(at(x + rand(-0.1, 0.1), WATER_Y + (raised ? 0.35 : 0.02), z + rand(-0.1, 0.1)));
     scene.add(flower);
+    codeFlowers.push(flower);
     if (raised) {
       const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.36, 4), stemMaterial);
       stem.position.copy(flower.position).setY(WATER_Y + 0.17);
       scene.add(stem);
+      codeFlowers.push(stem);
     }
   }
+  loadWaterLilies(scene, pads, codeFlowers, lilySpots); // Millie's lilies + pads replace these
   for (let i = 0; i < 10; i++) { // standing lotus leaves
     const a = rand(0, Math.PI * 2), r = rand(3, pondR - 0.8);
     const x = Math.sin(a) * r, z = Math.cos(a) * r;
@@ -694,7 +703,7 @@ function buildPond(scene, garden) {
       fish, tailPivot,
       cx: centre.x + rand(-2, 2), cz: centre.z + rand(-2, 2),     // centre of its loop
       a: rand(3, pondR - 2.5), b: rand(3, pondR - 2.5),          // loop size
-      speed: rand(0.08, 0.2) * (random() < 0.5 ? 1 : -1),        // some swim the other way
+      speed: rand(0.08, 0.2) * KOI_SPEED * (random() < 0.5 ? 1 : -1),        // some swim the other way
       phase: rand(0, Math.PI * 2),
       depth: rand(-0.26, -0.15),
     });
@@ -754,6 +763,82 @@ function loadPondRocks(scene, garden, oldRocks) {
     }
     scene.remove(oldRocks); // out with the old lumpy stones
   }).catch((error) => console.warn('River rocks failed, keeping the simple rocks:', error));
+}
+
+// ---------- MILLIE'S WATER LILIES AND LILY PADS ----------
+// public/water/lily-pad.glb and public/water/lily-flower.glb are Millie's
+// OBJ models, converted to glb (the flower went from 151,000 triangles to
+// 8,000; textures 4096 -> 1024 pixels).
+// The pads reuse the SAME spots, turns and sizes as the code pads (we copy
+// each instance's matrix), so nothing moves except the look. Every flower
+// sits on top of a pad. Both are InstancedMeshes: ~60 pads + 16 flowers
+// cost just 2 draw calls.
+const PAD_FILE = '/water/lily-pad.glb';
+const LILY_FILE = '/water/lily-flower.glb';
+const PAD_LENGTH = 0.56;   // the code pads were 0.56 across, before their random size
+const LILY_ACROSS = 0.3;   // a water lily flower, about 30 cm wide
+const PAD_LIFT = 0.04;     // a little higher than the code pads, so the ripples don't wash over them
+function loadWaterLilies(scene, oldPads, codeFlowers, lilySpots) {
+  const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder); // both files are compressed with meshopt
+  // Bake a model into one geometry: centred, base at y = 0, `size` across.
+  const bake = (gltf, size) => {
+    gltf.scene.updateMatrixWorld(true);
+    const parts = [];
+    gltf.scene.traverse((child) => {
+      if (!child.isMesh) return;
+      parts.push({ geometry: child.geometry.clone().applyMatrix4(child.matrixWorld), material: child.material });
+    });
+    const box = new THREE.Box3();
+    for (const part of parts) { part.geometry.computeBoundingBox(); box.union(part.geometry.boundingBox); }
+    const scale = size / Math.max(box.max.x - box.min.x, box.max.z - box.min.z);
+    for (const part of parts) {
+      part.geometry.translate(-(box.min.x + box.max.x) / 2, -box.min.y, -(box.min.z + box.max.z) / 2);
+      part.geometry.scale(scale, scale, scale);
+    }
+    return parts;
+  };
+  const padMatrix = new THREE.Matrix4();
+  Promise.all([loader.loadAsync(PAD_FILE), loader.loadAsync(LILY_FILE)]).then(([padGltf, lilyGltf]) => {
+    // 1. Pads: one copy at each old pad's matrix (same place, turn and size).
+    for (const part of bake(padGltf, PAD_LENGTH)) {
+      const pads = new THREE.InstancedMesh(part.geometry, part.material, oldPads.count);
+      for (let i = 0; i < oldPads.count; i++) {
+        oldPads.getMatrixAt(i, padMatrix);
+        padMatrix.elements[13] += PAD_LIFT; // elements[13] is the y of the position
+        pads.setMatrixAt(i, padMatrix);
+      }
+      pads.userData.noCastShadow = true;
+      pads.receiveShadow = true;
+      scene.add(pads);
+    }
+    // 2. Flowers: one on each chosen pad, a little smaller or bigger, turned randomly.
+    const random = seededRandom(777);
+    const dummy = new THREE.Object3D();
+    const position = new THREE.Vector3();
+    for (const part of bake(lilyGltf, LILY_ACROSS)) {
+      // A little self-glow, like the koi, so the white petals stay bright
+      // instead of turning grey in the shade of the garden walls.
+      part.material.emissive = new THREE.Color(0xffffff);
+      part.material.emissiveMap = part.material.map;
+      part.material.emissiveIntensity = 0.3;
+      const lilies = new THREE.InstancedMesh(part.geometry, part.material, lilySpots.length);
+      lilySpots.forEach((padIndex, i) => {
+        oldPads.getMatrixAt(padIndex, padMatrix);
+        position.setFromMatrixPosition(padMatrix);
+        dummy.position.set(position.x, position.y + PAD_LIFT + 0.004, position.z); // resting on the pad
+        dummy.rotation.set(0, random() * Math.PI * 2, 0);
+        dummy.scale.setScalar(0.8 + random() * 0.4);
+        dummy.updateMatrix();
+        lilies.setMatrixAt(i, dummy.matrix);
+      });
+      lilies.userData.noCastShadow = true;
+      scene.add(lilies);
+    }
+    // 3. Out with the code pads and pink code flowers.
+    scene.remove(oldPads);
+    for (const flower of codeFlowers) scene.remove(flower);
+  }).catch((error) => console.warn('Water lilies failed, keeping the simple pads and flowers:', error));
 }
 
 // ---------- MILLIE'S KOI MODEL ----------
@@ -833,18 +918,8 @@ function buildBridge(scene, garden) {
     const deck = new THREE.Mesh(new THREE.BoxGeometry(BRIDGE_HALF * 2 + 0.3, 0.12, length + 0.8), stone);
     deck.position.y = deckTop - 0.06;
     piece.add(deck);
-    // Low railings: a rail along each side, on short posts.
-    for (const s of [-1, 1]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, length + 0.6), stone);
-      rail.position.set(s * (BRIDGE_HALF + 0.12), deckTop + 0.42, 0);
-      piece.add(rail);
-      const posts = Math.ceil(length / 1.2);
-      for (let k = 0; k <= posts; k++) {
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.48, 0.1), stone);
-        post.position.set(s * (BRIDGE_HALF + 0.12), deckTop + 0.22, -length / 2 + (k / posts) * length);
-        piece.add(post);
-      }
-    }
+    // (The railings are built separately below, along the WHOLE zigzag, so
+    // that they can meet neatly at the corners.)
     // Stone legs down into the water.
     for (const end of [-0.5, 0.5]) {
       const leg = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.8, 0.25), stone);
@@ -853,7 +928,62 @@ function buildBridge(scene, garden) {
     }
     scene.add(piece);
   }
+  buildBridgeRailings(scene, points, stone, deckTop);
   return segments;
+}
+
+// The railings run along each side of the zigzag. Each side is the bridge's
+// centre line "offset" sideways by RAIL_OFFSET. At every bend, the two
+// neighbouring rails must END at the SAME point, where the offset lines of
+// the two pieces cross (a "mitre" joint, like the corner of a picture frame).
+// A slightly fatter post stands on that shared corner point.
+const RAIL_OFFSET = BRIDGE_HALF + 0.12;
+function buildBridgeRailings(scene, points, stone, deckTop) {
+  // The sideways direction ("normal") of each piece, pointing to its right.
+  const normals = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const d = points[i + 1].clone().sub(points[i]).normalize();
+    normals.push(new THREE.Vector3(-d.z, 0, d.x));
+  }
+  for (const side of [-1, 1]) {
+    // Corner points for this side of the bridge.
+    const corners = points.map((p, i) => {
+      const before = normals[i - 1] || normals[i];   // the ends have only one piece
+      const after = normals[i] || normals[i - 1];
+      // Mitre: go along the average of the two normals, and go further when the
+      // bend is sharper (divide by 1 + cos(turn)) so we land on BOTH offset lines.
+      const mitre = before.clone().add(after).multiplyScalar(RAIL_OFFSET / (1 + before.dot(after)));
+      return p.clone().addScaledVector(mitre, side);
+    });
+    for (let i = 0; i < corners.length - 1; i++) {
+      const a = corners[i], b = corners[i + 1];
+      const length = a.distanceTo(b);
+      const angle = Math.atan2(b.x - a.x, b.z - a.z);
+      // The rail goes exactly from corner a to corner b — no overhang.
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, length), stone);
+      rail.position.set((a.x + b.x) / 2, deckTop + 0.42, (a.z + b.z) / 2);
+      rail.rotation.y = angle;
+      scene.add(rail);
+      // Posts in between the corners, about every 1.2 units.
+      const gaps = Math.max(1, Math.ceil(length / 1.2));
+      for (let k = 1; k < gaps; k++) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.48, 0.1), stone);
+        post.position.lerpVectors(a, b, k / gaps);
+        post.position.y = deckTop + 0.22;
+        post.rotation.y = angle;
+        scene.add(post);
+      }
+    }
+    // One shared, slightly bigger post on every corner (and at both ends).
+    corners.forEach((c, i) => {
+      const before = normals[i - 1] || normals[i], after = normals[i] || normals[i - 1];
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.54, 0.14), stone);
+      post.position.set(c.x, deckTop + 0.25, c.z);
+      // Turn it halfway between the two pieces so it sits square on the joint.
+      post.rotation.y = Math.atan2(before.x + after.x, before.z + after.z);
+      scene.add(post);
+    });
+  }
 }
 
 // ---------- PLANTS ----------
@@ -1190,12 +1320,12 @@ export function updateGarden(time) {
     const vz = Math.cos(angle) * k.b * k.speed;
     k.fish.position.set(x, k.depth + Math.sin(time * 0.7 + k.phase) * 0.03, z);
     k.fish.rotation.y = Math.atan2(vx, vz);                         // head (local +z) points where it's going
-    k.tailPivot.rotation.y = Math.sin(time * 6 + k.phase) * 0.45; // swish swish
+    k.tailPivot.rotation.y = Math.sin(time * 6 * KOI_SPEED + k.phase) * 0.45; // swish swish
     // The model fish: bend the two tail bones. The tip lags a little behind
     // the middle (- 0.8), which makes an S-shaped wave run down the body.
     if (k.tailBone1) {
-      k.tailBone1.rotation.y = Math.sin(time * 5 + k.phase) * 0.3;
-      k.tailBone2.rotation.y = Math.sin(time * 5 + k.phase - 0.8) * 0.45;
+      k.tailBone1.rotation.y = Math.sin(time * 5 * KOI_SPEED + k.phase) * 0.3;
+      k.tailBone2.rotation.y = Math.sin(time * 5 * KOI_SPEED + k.phase - 0.8) * 0.45;
     }
   }
 }

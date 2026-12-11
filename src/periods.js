@@ -31,6 +31,15 @@
 //   searchText  a phrase to search the museum's records for first, e.g. 'Qin dynasty'
 //   searchYears [start, end] to use instead of startYear/endYear for the date search
 //   pieces      how many spots this era has (default 5, see hallway.js)
+//   anyDepartment true = search every museum department (not just Chinese Art)
+//               for pieces whose culture says China. (Not used now: it mostly found Japanese art.)
+//   labelled    { years: [start, end], culture: 'word' }: pieces WITH a picture whose
+//               museum label (culture) contains that word, from wider years.
+//               E.g. pieces dated "1900–1916" but labelled "Republican period".
+//   metSearch   true = look for pictures at the Met (Metropolitan Museum) FIRST,
+//               before Cleveland. Millie chose this for the two modern eras.
+//   copyrightNotice true = the room's LAST spot shows a sign explaining that most art
+//               of these years is under copyright, with real works to look up online.
 
 const SECTION_LENGTH = 16; // every era gets 16 units of hallway (16 eras = 256 units)
 
@@ -267,8 +276,8 @@ export const PERIODS = [
     years: '1644 to 1912',
     startYear: 1644,
     endYear: 1912,
-    length: SECTION_LENGTH,
-    pieces: 10,                    // 9 of your 3D models + 1 museum image
+    length: SECTION_LENGTH * 2,    // a double-length gallery, to fit more art
+    pieces: 16,                    // 9 of your 3D models + 7 museum pieces
     look: {
       sky: 0xf3dca0, fogNear: 25, fogFar: 80, // golden, like imperial yellow roof tiles
       path: 0xc9b98f,
@@ -283,7 +292,11 @@ export const PERIODS = [
     years: '1912 to 1949',
     startYear: 1912,
     endYear: 1949,
-    length: SECTION_LENGTH,
+    length: SECTION_LENGTH,        // shorter: only pieces with pictures (Millie's choice)
+    pieces: 6,                     // up to 5 pictured pieces + the copyright sign
+    metSearch: true,               // pictures from the Met first
+    labelled: { years: [1895, 1949], culture: 'Republic' }, // pictured pieces labelled "Republican"
+    copyrightNotice: true,         // plus a sign about the works we can't show (copyright)
     look: {
       sky: 0xeae6dc, fogNear: 30, fogFar: 90,
       path: 0x6b4a32,                          // dark wooden floor
@@ -298,7 +311,11 @@ export const PERIODS = [
     years: '1949 to present',
     startYear: 1949,
     endYear: new Date().getFullYear(), // always "this year"
-    length: SECTION_LENGTH,
+    length: SECTION_LENGTH * 0.5,  // a small room: almost nothing after 1949 has a shareable picture
+    pieces: 2,                     // 1 pictured piece + the copyright sign
+    metSearch: true,               // pictures from the Met first
+    labelled: { years: [1900, 2026], culture: 'Modern' },   // pictured pieces labelled "China, Modern"
+    copyrightNotice: true,         // plus a sign about the works we can't show (copyright)
     look: {
       sky: 0xf4f4f2, fogNear: 30, fogFar: 90,
       path: 0xd9d6d0,                          // pale gallery floor

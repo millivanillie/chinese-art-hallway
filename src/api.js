@@ -29,28 +29,38 @@ function stripTags(text) {
 // One request returns everything we need: title, artist, date, image, description.
 // URLSearchParams builds the "?a=1&b=2" part of a URL for us, safely.
 async function searchCleveland(startYear, endYear, limit, extra = {}) {
+  // anyDepartment: modern Chinese art is often filed under other departments
+  // (Modern Art, Photography, Prints...), so search them all for "China" instead.
+  const { anyDepartment, ...filters } = extra;
+  const where = anyDepartment ? { q: 'China' } : { department: 'Chinese Art' };
   const params = new URLSearchParams({
-    department: 'Chinese Art',
+    ...where,
     created_after: startYear, // negative years = BCE, just like in periods.js
     created_before: endYear,
     has_image: 1,
     limit,
-    ...extra, // "spread" any extra filters into this object
+    ...filters, // "spread" any extra filters into this object
   });
   const response = await fetch(`${CMA_API}?${params}`);
   if (!response.ok) throw new Error(`Cleveland search failed: ${response.status}`);
   const data = await response.json();
-  return data.data ?? [];
+  const records = data.data ?? [];
+  // A word search is loose, so for anyDepartment keep only pieces whose
+  // culture actually says China or Chinese.
+  return anyDepartment
+    ? records.filter((r) => /\bChin(a|ese)\b/i.test((r.culture ?? []).join(' ')))
+    : records;
 }
 
-export async function fetchClevelandArtworks(startYear, endYear, max, requireDescription = false) {
-  // If we need pieces WITH a description, many results will be thrown away,
-  // so ask for a bigger batch (6 times as many) to pick from.
-  const batch = requireDescription ? max * 6 : max;
+export async function fetchClevelandArtworks(startYear, endYear, max, requireDescription = false, anyDepartment = false) {
+  // If many results will be thrown away (no description, or not Chinese),
+  // ask for a bigger batch (6 times as many) to pick from.
+  const batch = requireDescription || anyDepartment ? max * 6 : max;
 
   // PAINTINGS FIRST: ask for paintings, then for anything to fill the gaps.
-  const paintings = await searchCleveland(startYear, endYear, batch, { type: 'Painting' });
-  const others = paintings.length >= batch ? [] : await searchCleveland(startYear, endYear, batch);
+  const paintings = await searchCleveland(startYear, endYear, batch, { type: 'Painting', anyDepartment });
+  const enough = anyDepartment ? max : batch; // (descriptions are checked later, so keep the old rule there)
+  const others = paintings.length >= enough ? [] : await searchCleveland(startYear, endYear, batch, { anyDepartment });
 
   // Remove duplicates: paintings also appear in the "anything" search.
   // A Set remembers which ids we've already seen.
@@ -146,6 +156,160 @@ export function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// ---------- Pieces by LABEL (for eras whose pieces are dated loosely) ----------
+// Some pieces have loose dates like "1900–1916" but the museum LABELS them
+// "Republican period" in their culture. This finds pictured pieces from wider
+// years and keeps those whose culture contains a word, e.g. 'Republic'.
+async function fetchClevelandByLabel({ years: [start, end], culture }, max) {
+  const params = new URLSearchParams({
+    department: 'Chinese Art', created_after: start, created_before: end, has_image: 1, limit: 100,
+  });
+  const response = await fetch(`${CMA_API}?${params}`);
+  if (!response.ok) throw new Error(`Cleveland label search failed: ${response.status}`);
+  const data = await response.json();
+  const word = new RegExp(`\\b${culture}`, 'i'); // 'Republic' also matches 'Republican'
+  const records = (data.data ?? [])
+    .filter((a) => a.images?.web?.url)
+    .filter((a) => word.test((a.culture ?? []).join(' ')));
+  return tidyUp(records).slice(0, max).map(toArtwork);
+}
+
+// ---------- Copyright notice (for the modern rooms) ----------
+// Modern works are under copyright, so museums share their facts but NOT
+// their pictures. Instead of empty spots, each modern room gets ONE notice
+// on the wall (Millie's choice): why the walls are bare, plus a list of real
+// works from those years that you can look up on the museum's website.
+// `notice: true` tells hallway.js to draw it as a sign instead of loading a picture.
+async function fetchCopyrightNotice(period) {
+  const params = new URLSearchParams({
+    department: 'Chinese Art', created_after: period.startYear, created_before: period.endYear, limit: 100,
+  });
+  let works = [];
+  try {
+    const response = await fetch(`${CMA_API}?${params}`);
+    if (response.ok) {
+      const chinese = /China|Chinese|Taiwan/i;
+      const records = ((await response.json()).data ?? [])
+        .filter((a) => !a.images?.web?.url) // only the ones we CAN'T show
+        .filter((a) => chinese.test(`${(a.culture ?? []).join(' ')} ${a.creators?.[0]?.description ?? ''}`));
+      works = tidyUp(records, 1).slice(0, 6); // one per artist, 6 at most
+    }
+  } catch (error) {
+    console.warn('Could not list copyrighted works', error); // the notice still works without a list
+  }
+  // "Fu Baoshi (Chinese, 1904–1965)" -> "Fu Baoshi": keep the part before the bracket.
+  const artistName = (a) => (a.creators?.[0]?.description ?? 'Unknown artist').split(' (')[0];
+  return {
+    notice: true,
+    accession: `notice-${period.id}`,
+    title: 'More art from these years',
+    artist: 'Not shown here because of copyright',
+    date: period.years,
+    technique: '',
+    period: '',
+    location: '',
+    description:
+      'Most art made in these years is still protected by copyright, so museums cannot share ' +
+      'pictures of it for websites like this one. You can still see it on the museums\' own ' +
+      'websites (clevelandart.org and metmuseum.org), or in person at the museums.' +
+      (works.length ? ' Some works to look up: ' +
+        works.map((a) => `${a.title} by ${artistName(a)} (${a.creation_date}), clevelandart.org/art/${a.accession_number}`).join('; ') + '.' : ''),
+    works: works.map((a) => ({ title: a.title, artist: artistName(a), date: a.creation_date, accession: a.accession_number })),
+    didYouKnow: '',
+    imageUrl: null,
+    directUrl: null,
+    pageUrl: 'https://www.clevelandart.org/art/collection/search',
+    sketchfabUrl: null,
+    museum: '',
+  };
+}
+
+// Museums list sets AND their parts (2023.162 a couplet, 2023.162.1 its left
+// scroll). tidyUp keeps one of each: no parts whose set is already listed,
+// no lettered parts (.a, .b), no repeated titles, and at most `perArtist`
+// pieces by the same named artist, so the room has variety.
+function tidyUp(records, perArtist = Infinity) {
+  const accessions = new Set(records.map((a) => a.accession_number));
+  const titles = new Set();
+  const byArtist = {};
+  return records.filter((a) => {
+    const acc = a.accession_number ?? '';
+    const parent = acc.split('.').slice(0, -1).join('.');
+    if (/\.[a-z]$/i.test(acc) || (acc.split('.').length > 2 && accessions.has(parent))) return false;
+    if (titles.has(a.title)) return false;
+    titles.add(a.title);
+    const artist = a.creators?.[0]?.description;
+    if (artist) {
+      byArtist[artist] = (byArtist[artist] ?? 0) + 1;
+      if (byArtist[artist] > perArtist) return false;
+    }
+    return true;
+  });
+}
+
+// ---------- The Met (only for eras with `metSearch`) ----------
+// The Metropolitan Museum's API works in two steps:
+//   1. /search answers with a list of ID numbers only,
+//   2. /objects/{id} answers with ONE object's details.
+// So we ask for the list, then look up the objects a few at a time.
+// The Met only shares pictures of PUBLIC DOMAIN works (isPublicDomain),
+// so most works after about 1930 come back with no picture: we skip those.
+const MET_API = '/met-api/public/collection/v1/';
+function viaMetProxy(url) {
+  return url.replace('https://images.metmuseum.org', '/met-images');
+}
+
+async function fetchMetArtworks(start, end, max) {
+  const params = new URLSearchParams({
+    q: 'China', departmentId: 6, // 6 = the Met's Asian Art department
+    dateBegin: start, dateEnd: end, hasImages: true,
+  });
+  const response = await fetch(`${MET_API}search?${params}`);
+  if (!response.ok) throw new Error(`Met search failed: ${response.status}`);
+  const ids = ((await response.json()).objectIDs ?? []).slice(0, 80); // look at 80 at most
+
+  const found = [];
+  const seenTitles = new Set();
+  // 6 at a time: Promise.all waits for a small group to finish together.
+  for (let i = 0; i < ids.length && found.length < max; i += 6) {
+    const group = await Promise.all(ids.slice(i, i + 6).map(async (id) => {
+      const r = await fetch(`${MET_API}objects/${id}`);
+      return r.ok ? r.json() : null;
+    }));
+    for (const o of group) {
+      if (!o || !o.isPublicDomain || !o.primaryImageSmall) continue; // no picture allowed
+      if (!/China|Chinese/i.test(`${o.culture} ${o.country} ${o.artistNationality}`)) continue;
+      if (o.objectEndDate < start || o.objectBeginDate > end) continue; // double-check the years
+      if (seenTitles.has(o.title)) continue;
+      seenTitles.add(o.title);
+      found.push(metToArtwork(o));
+    }
+  }
+  console.log(`Met: ${ids.length} matches, ${found.length} with a public picture`);
+  return found.slice(0, max);
+}
+
+// Turn one Met object into the same simple shape as a Cleveland one.
+function metToArtwork(o) {
+  return {
+    accession: o.accessionNumber,
+    title: o.title,
+    artist: o.artistDisplayName || 'Unknown artist',
+    date: o.objectDate,
+    technique: o.medium || '',
+    period: o.period || o.dynasty || '',
+    location: [o.city, o.state, o.country].filter(Boolean).join(', ') || o.culture || '',
+    // The Met's API has no description text, so we say where it's from instead.
+    description: `From The Metropolitan Museum of Art. ${o.creditLine ?? ''}`.trim(),
+    didYouKnow: '',
+    imageUrl: viaMetProxy(o.primaryImageSmall),
+    directUrl: o.primaryImageSmall,
+    pageUrl: o.objectURL,
+    sketchfabUrl: null,
+    museum: 'The Metropolitan Museum of Art',
+  };
+}
+
 // ---------- Cache ----------
 // localStorage is a small storage box built into the browser. It keeps
 // text under a "key" (like a label on a drawer), even after reloading the page.
@@ -168,6 +332,7 @@ function writeCache(key, artworks) {
 
 // ---------- Get one era's artwork (with caching) ----------
 export async function fetchArtworksForPeriod(period, max = 5) {
+  max = period.pieces ?? max; // an era can ask for more pieces (periods.js)
   // 1. Check the cache first. If we have recent results, use them: no requests sent!
   const cacheKey = `art-v${CACHE_VERSION}-${period.id}-${max}`;
   const cached = readCache(cacheKey);
@@ -179,16 +344,37 @@ export async function fetchArtworksForPeriod(period, max = 5) {
   // 2. Otherwise ask the museum. If it fails, the error goes up to main.js,
   //    which catches it and logs it, so one bad era doesn't stop the others.
   //    If the era has a `searchText`, look for pieces labelled with it first.
+  // A room with a copyright notice keeps its LAST spot free for the notice.
+  const notice = period.copyrightNotice;
+  if (notice) max -= 1;
   let result = period.searchText ? await fetchClevelandByText(period.searchText, max) : [];
+
+  //    Modern eras (Millie's choice): pictures from the Met first, then
+  //    Cleveland pieces labelled with the era, then (below) the copyright notice.
+  //    addNew() adds pieces we don't have yet, up to `max`.
+  const addNew = (more) => {
+    const have = new Set(result.map((art) => art.accession));
+    result = [...result, ...more.filter((art) => !have.has(art.accession))].slice(0, max);
+  };
+  const safely = async (what, job) => { // one museum failing shouldn't empty the room
+    try { addNew(await job()); } catch (error) { console.warn(`${period.name}: ${what} failed`, error); }
+  };
+  if (period.metSearch && result.length < max) {
+    await safely('Met search', () => fetchMetArtworks(period.startYear, period.endYear, max));
+  }
+  if (period.labelled && result.length < max) {
+    await safely('label search', () => fetchClevelandByLabel(period.labelled, max - result.length));
+  }
 
   //    Then fill any empty spots with a date search. `searchYears` (if given)
   //    widens the dates, e.g. [-260, -180] for the very short Qin era.
   if (result.length < max) {
     const [start, end] = period.searchYears ?? [period.startYear, period.endYear];
-    const more = await fetchClevelandArtworks(start, end, max, period.requireDescription);
-    const have = new Set(result.map((art) => art.accession));
-    result = [...result, ...more.filter((art) => !have.has(art.accession))].slice(0, max);
+    addNew(await fetchClevelandArtworks(start, end, max, period.requireDescription, period.anyDepartment));
   }
+
+  // The notice goes LAST, so it hangs at the far end of the room.
+  if (notice) result.push(await fetchCopyrightNotice(period));
 
   // 3. Save for next time, but only if we actually got something.
   if (result.length > 0) writeCache(cacheKey, result);
@@ -219,5 +405,5 @@ export async function applyCuration(period, artworks, max) {
       console.error('Could not look up included artwork', accession, error);
     }
   }
-  return list.slice(0, max);
+  return list.slice(0, period.pieces ?? max);
 }

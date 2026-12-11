@@ -6,6 +6,8 @@
 // The textures (brick, lattice, paving) are DRAWN BY CODE on a <canvas>,
 // so no image files are needed. A CanvasTexture turns a drawing into a texture.
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 
 export const SIHEYUAN_WALL_HEIGHT = 3.2; // lower than the gallery walls, so trees show above
 const BAY = 2.4;          // distance between bay lines (matches the artwork spacing)
@@ -679,7 +681,74 @@ function addLantern(scene, x, z) {
   hanger.add(upperCord);
   scene.add(hanger);
   swayingLanterns.push({ hanger, phase: Math.random() * Math.PI * 2 });
+  codeLanterns.push(lantern);
+  if (lanternModel) useLanternModel(lantern); // model already loaded: swap straight away
+  else loadLanternModel();
   lanternPositions.push(new THREE.Vector3(x, SIHEYUAN_WALL_HEIGHT - 0.85, z));
+}
+
+// ---------- Millie's lantern model ----------
+// public/models/chinese-lantern.glb is Millie's OBJ lantern, converted to glb:
+// 152,000 triangles -> 13,000, and its 4096-pixel textures shrunk to
+// 256-1024 pixels (14.5 MB -> 0.4 MB). It has 4 materials: red paper with
+// gold symbols, a gold frame, an orange silk tassel and a dark satin cord.
+//
+// Every lantern above is first built from code shapes, so the courtyard is
+// never empty while the file downloads. When the model arrives, each code
+// lantern's parts are swapped for a clone of the model. The sway still works
+// because the clone goes inside the same `lantern` group, inside the hanger.
+const LANTERN_MODEL_HEIGHT = 0.75;  // tassel tip to cord top, in metres
+const LANTERN_BODY_FROM_BASE = 0.42; // tassel tip up to the middle of the paper body
+const codeLanterns = [];
+let lanternModel = null;
+let lanternLoading = false;
+let lanternPaper = null; // the red paper material: it glows at dusk
+
+function loadLanternModel() {
+  if (lanternLoading) return; // load the file ONCE, however many lanterns ask
+  lanternLoading = true;
+  const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder); // the file is compressed with meshopt
+  loader.load('/models/chinese-lantern.glb', (gltf) => {
+    const model = gltf.scene;
+    // Normalise: make it LANTERN_MODEL_HEIGHT tall with the tassel tip at y = 0.
+    const box = new THREE.Box3().setFromObject(model);
+    const scale = LANTERN_MODEL_HEIGHT / (box.max.y - box.min.y);
+    model.scale.setScalar(scale);
+    model.position.y = -box.min.y * scale;
+    model.traverse((o) => {
+      if (!o.isMesh) return;
+      if (o.material.name === 'paper') {
+        // Emissive map = the paper's own red-and-gold picture, so it glows red
+        // with the symbols showing, like a candle behind paper.
+        o.material.emissive = new THREE.Color(0xffffff);
+        o.material.emissiveMap = o.material.map;
+        o.material.emissiveIntensity = lanternMaterial.emissiveIntensity;
+        lanternPaper = o.material;
+      }
+    });
+    lanternModel = new THREE.Group();
+    lanternModel.add(model);
+    for (const lantern of codeLanterns) useLanternModel(lantern);
+  }, undefined, () => {
+    console.warn('chinese-lantern.glb not found: keeping the code lanterns');
+  });
+}
+
+function useLanternModel(lantern) {
+  lantern.clear(); // take out the code-built body, caps, ribs and tassel
+  const copy = lanternModel.clone(); // clones SHARE geometry + materials (cheap)
+  // Keep the paper's middle where the old lantern's middle was (y = 0 in this
+  // group), so the dusk lights still sit inside the lanterns.
+  copy.position.y = -LANTERN_BODY_FROM_BASE;
+  lantern.add(copy);
+  // A cord from the top of the model up to the hanging point.
+  const cordTop = 0.645; // HANG in addLantern
+  const cordBottom = LANTERN_MODEL_HEIGHT - LANTERN_BODY_FROM_BASE;
+  const cord = new THREE.Mesh(cordGeometry, cordMaterial);
+  cord.scale.y = (cordTop - cordBottom) / 0.45; // cordGeometry is 0.45 tall
+  cord.position.y = (cordTop + cordBottom) / 2;
+  lantern.add(cord);
 }
 
 // Where every lantern hangs (environment.js puts real lights at the nearest ones).
@@ -695,6 +764,7 @@ export function registerGlowMaterial(material) {
 }
 export function setLanternGlow(amount) {
   lanternMaterial.emissiveIntensity = 0.6 + amount * 2.4;
+  if (lanternPaper) lanternPaper.emissiveIntensity = 0.6 + amount * 2.4;
   for (const m of glowMaterials) m.emissiveIntensity = 0.3 + amount * 2.7;
 }
 

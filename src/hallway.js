@@ -7,6 +7,7 @@ import { buildGarden, GARDEN_ERAS } from './garden.js';
 import { buildMoonGate, buildGuardianLions, GATE_PASS_HALF_WIDTH, GATE_PASS_DEPTH } from './gates.js';
 import { buildEarlyDetails } from './early.js';
 import { buildGalleryRoom } from './indoor.js';
+import { buildStartDoor, buildEndDoor } from './doors.js';
 
 // Sizes, in three.js "units". Think of 1 unit as about 1 metre.
 export const HALL_WIDTH = 4.5;
@@ -85,6 +86,11 @@ export function buildHallway(scene, periods) {
   });
   if (garden) gates.push(garden.southZ, garden.northZ); // their straight sides need the gate rule too
   realEnd = sections[sections.length - 1].zEnd + shift;
+
+  // DOORS at both ends of the whole hallway (see doors.js).
+  const last = sections[sections.length - 1].period;
+  buildStartDoor(scene, HALL_START, HALL_WIDTH / 2);
+  buildEndDoor(scene, realEnd, HALL_WIDTH / 2, last.look.wallColor ?? 0xffffff, WALL_HEIGHT);
   return sections;
 }
 
@@ -210,6 +216,11 @@ function makeSlot(scene, placement, side, z, where = 'indoor') {
 // First we try the image through our proxy. If that fails, we try the
 // museum's own link directly, as a backup.
 export function showArtwork(slot, art) {
+  // The copyright notice has no picture, so we draw it as a sign instead.
+  if (art.notice) {
+    makeNoticeCard(art).then((texture) => placeTexture(slot, art, texture));
+    return;
+  }
   loadImage(slot, art, art.imageUrl, () => {
     if (art.directUrl) {
       loadImage(slot, art, art.directUrl, () =>
@@ -223,7 +234,15 @@ function loadImage(slot, art, url, onFail) {
   textureLoader.load(
     url,
     // This function runs when the image has finished downloading:
-    (texture) => {
+    (texture) => placeTexture(slot, art, texture),
+    undefined, // (we don't need download-progress updates)
+    onFail // runs if the image fails (moved, deleted, or blocked)
+  );
+}
+
+// Size the slot to the picture's shape, add its mount and lamp, and show it.
+// Used for downloaded images AND for drawn text cards.
+function placeTexture(slot, art, texture) {
       texture.colorSpace = THREE.SRGBColorSpace; // show the image's true colours
       const { width, height } = texture.image;
       const aspect = width / height; // > 1 means wide, < 1 means tall
@@ -238,7 +257,7 @@ function loadImage(slot, art, url, onFail) {
 
       // 10. A MOUNT behind the picture: a silk hanging scroll for paintings,
       //     a wooden frame for everything else (see addMount below).
-      if (slot.placement === 'hung' && !slot.mount) slot.mount = addMount(slot.mesh, w, h, art);
+      if (slot.placement === 'hung' && !slot.mount) slot.mount = addMount(slot.mesh, w, h, art.notice ? {} : art); // the notice gets a plain frame
 
       // 11. A GALLERY SPOTLIGHT above the picture (see addSpotlight below).
       if (slot.placement === 'hung' && !slot.lamp && SPOTLIGHT_PLACES.includes(slot.where)) {
@@ -250,10 +269,75 @@ function loadImage(slot, art, url, onFail) {
       slot.mesh.material = new THREE.MeshStandardMaterial({ map: texture });
       slot.mesh.userData.art = art; // remember title/artist for later (e.g. labels)
       slot.mesh.visible = true;
-    },
-    undefined, // (we don't need download-progress updates)
-    onFail // runs if the image fails (moved, deleted, or blocked)
-  );
+}
+
+// ---------- The copyright notice ----------
+// Draws a museum-style sign on a <canvas> (an invisible drawing board),
+// then turns it into a texture, just like a downloaded picture.
+// Canvas text doesn't wrap by itself, so wrapLines() splits the text into
+// lines that fit, word by word.
+function wrapLines(g, text, maxWidth, maxLines) {
+  const lines = [];
+  let line = '';
+  for (const word of text.split(/\s+/)) {
+    const test = line ? `${line} ${word}` : word;
+    if (g.measureText(test).width > maxWidth && line) {
+      lines.push(line);
+      line = word;
+      if (lines.length === maxLines) { // out of room: end the last line with "…"
+        lines[maxLines - 1] = lines[maxLines - 1].replace(/\W*\S*$/, ' …');
+        return lines;
+      }
+    } else {
+      line = test;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+async function makeNoticeCard(art) {
+  // Wait until the page's fonts are ready, or the canvas would draw in a plain font.
+  await Promise.all([
+    document.fonts.load('bold 64px "Bona Nova"'),
+    document.fonts.load('400 30px Inter'),
+  ]).catch(() => {});
+  const W = 768, H = 1024, pad = 64, width = W - pad * 2;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = '#d8ccb4'; // warm paper (a bit dark, because the lamp brightens it)
+  g.fillRect(0, 0, W, H);
+  g.strokeStyle = '#b9a98a';
+  g.lineWidth = 4;
+  g.strokeRect(24, 24, W - 48, H - 48);
+  const write = (text, font, colour, lineHeight, maxLines) => {
+    g.font = font;
+    g.fillStyle = colour;
+    for (const l of wrapLines(g, text, width, maxLines)) { g.fillText(l, pad, y); y += lineHeight; }
+  };
+
+  let y = pad + 40;
+  write('UNDER COPYRIGHT', '600 24px Inter, sans-serif', '#8c1c13', 70, 1);
+  write(art.title, 'bold 60px "Bona Nova", serif', '#111', 66, 2);
+  y += 6;
+  write('Most art from these years is still protected by copyright, so museums can\'t share pictures of it here. You can see it on the museums\' websites, or in person.',
+    '400 28px Inter, sans-serif', '#1e1e1e', 38, 5);
+  if (art.works?.length) {
+    y += 18;
+    g.fillStyle = '#b9a98a';
+    g.fillRect(pad, y - 20, 120, 3);
+    y += 26;
+    write('Works to look up:', '600 26px Inter, sans-serif', '#1e1e1e', 40, 1);
+    for (const work of art.works) {
+      if (y > H - 170) break; // keep room for the footer
+      write(`${work.title}`, 'italic 400 26px Inter, sans-serif', '#1e1e1e', 32, 1);
+      write(`${work.artist}, ${work.date}`, '400 24px Inter, sans-serif', '#444', 42, 1);
+    }
+  }
+  y = H - pad - 10;
+  write('clevelandart.org  ·  metmuseum.org', '600 28px Inter, sans-serif', '#8c1c13', 0, 1);
+  return new THREE.CanvasTexture(c);
 }
 
 // ---------- 11. Gallery spotlights ----------

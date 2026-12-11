@@ -5,7 +5,7 @@ import { DragLookControls } from './draglook.js'; // click-and-drag to look; the
 import { buildHallway, showArtwork, artMeshes, PIECES_PER_PERIOD, hallPosition, placeAt, constrainVisitor, addModelSpotlight } from './hallway.js';
 import { fetchArtworksForPeriod, applyCuration, wait } from './api.js';
 import { PERIODS } from './periods.js';
-import { findModel, showModel, addRequiredModels } from './models.js';
+import { findModel, showModel, addRequiredModels, updateModelLoading } from './models.js';
 import { setupEnvironment, updateEnvironment } from './environment.js';
 import { buildTimeline } from './timeline.js';
 import { setupMusic } from './music.js';
@@ -542,6 +542,9 @@ function animate() {
   // Sky, shadows, wind and dusk (see environment.js). It comes AFTER the
   // fog line above, because at dusk it tints the fog orange.
   updateEnvironment(now / 1000, look, hallPosition(camera.position));
+
+  // Start loading any 3D models that are now close by (see models.js).
+  updateModelLoading(camera);
 
   updateInfoPanel();
   layoutInfoPanel();
