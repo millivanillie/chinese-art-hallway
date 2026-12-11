@@ -155,6 +155,33 @@
         background: white; border-radius: 50%;
         opacity: 0.7; pointer-events: none;
       }
+      /* The music player, top-right. z-index 10 keeps it above the start screen. */
+      #music {
+        position: fixed;
+        top: 16px;
+        right: 16px;
+        width: 300px;
+        padding: 8px 10px 10px;
+        background: rgba(0, 0, 0, 0.55);
+        color: white;
+        border-radius: 8px;
+        font-size: 13px;
+        z-index: 10;
+      }
+      #music .bar { display: flex; align-items: center; gap: 8px; }
+      #music-status {
+        flex: 1;                      /* take up the spare space in the row */
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      #music-toggle {
+        background: none; border: none; color: white;
+        font-size: 16px; cursor: pointer; padding: 0 4px;
+      }
+      #music .keys { color: #ccc; font-size: 11px; margin: 4px 0 6px; }
+      #music-frame { border-radius: 12px; overflow: hidden; }
+      /* Folded: shrink the player to nothing instead of display: none,
+         so the music keeps playing. */
+      #music.folded #music-frame, #music.folded .keys { height: 0; margin: 0; }
     </style>
   </head>
   <body>
@@ -193,5 +220,14 @@
       </div>
     </div>
     <script type="module" src="/src/main.js"></script>
+    <div id="music">
+      <div class="bar">
+        <span>♪</span>
+        <span id="music-status">Loading music…</span>
+        <button id="music-toggle" title="Fold / unfold the player">−</button>
+      </div>
+      <div class="keys">M play/pause · N next track</div>
+      <div id="music-frame"><div id="music-player"></div></div>
+    </div>
   </body>
 </html>
