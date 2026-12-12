@@ -83,14 +83,38 @@ export function buildGarden(scene, sections, southZ, makeSlot, before, after) {
   // face along it, so inside the group "forward" is -z and "the wall" is +x,
   // exactly like a straight section. That way hallway.js and models.js
   // don't need to know anything about circles!
+  //
+  // KEEP THE EXIT GATE CLEAR (Millie, Dec 11): the moon gate to Qing is cut
+  // into the wall at the north (θ = π). A picture placed there would hang in
+  // mid-air in the doorway. So no spot may sit within GATE_CLEAR of the
+  // gate's middle (measured along the wall). An era whose spots would land
+  // there spreads them over the free wall on either side instead.
+  const GATE_CLEAR = 3.5; // half the gate's hole in the wall (2.6) + half a picture + a little
+  const halfGate = R * Math.asin(GATE_CLEAR / wallR); // the same distance, measured along the path
+  const blocked = [Math.PI * R - halfGate, Math.PI * R + halfGate];
   const slotAngles = [];
   const slotsPerSection = sections.map((section) => {
     const pieces = section.period.pieces ?? 5;
-    const sectionLength = section.zStart - section.zEnd;
-    const spacing = (sectionLength - 4) / pieces;
+    const from = vStart - section.zStart, to = vStart - section.zEnd; // this era's stretch of path
+    // The free stretches of wall: normally 2 units in from each end. If the gate
+    // is in this era, cut it out (and use 1-unit ends, to make a bit more room).
+    let free = [[from + 2, to - 2]];
+    if (blocked[0] < to && blocked[1] > from) {
+      free = [[from + 1, blocked[0]], [blocked[1], to - 1]].filter(([a, b]) => b > a);
+    }
+    const freeLength = free.reduce((sum, [a, b]) => sum + (b - a), 0);
+    const spacing = freeLength / pieces;
+    // Walk `along` the free wall, skipping over the gap where the gate is.
+    const arcAt = (along) => {
+      for (const [a, b] of free) {
+        if (along <= b - a) return a + along;
+        along -= b - a;
+      }
+      return free[free.length - 1][1];
+    };
     const slots = [];
     for (let i = 0; i < pieces; i++) {
-      const arc = (vStart - section.zStart) + 2 + spacing * (i + 0.5);
+      const arc = arcAt(spacing * (i + 0.5));
       const theta = arc / R;
       slotAngles.push(theta);
       const holder = new THREE.Group();
@@ -108,6 +132,7 @@ export function buildGarden(scene, sections, southZ, makeSlot, before, after) {
   buildPavilion(scene, garden);
   buildPlants(scene, garden, slotAngles);
   buildStoneLanterns(scene, garden);
+  plantBamboo(scene, garden, slotAngles);
   buildOutsideTrees(scene, garden);
 
   // ---------- Translating positions ----------
@@ -341,6 +366,7 @@ function buildRingWall(scene, garden, slotAngles) {
     scene.add(mesh);
   }
 
+  garden.windowAngles = [...windowPanels].map((i) => angles[i]); // the bamboo keeps clear of these
   [...windowPanels].forEach((i, k) => {
     const theta = angles[i];
     const panel = leakWindowPanel(panelWidth, H, plaster, k);
@@ -1010,6 +1036,7 @@ class Bucket {
     });
     mesh.userData.noCastShadow = !this.castShadow;
     scene.add(mesh);
+    return mesh; // handed back so it can be swapped out later (see the bush trees)
   }
 }
 
@@ -1044,6 +1071,12 @@ function buildPlants(scene, garden, slotAngles) {
   flatDisc.rotateX(-Math.PI / 2); // lie flat, facing up
 
   const shrubs = new Bucket(blob, new THREE.MeshStandardMaterial({ flatShading: true }));
+  // The free-standing bushes get their OWN bucket, so that once Millie's tree
+  // model loads we can remove just them (the green mounds under the peonies
+  // and chrysanthemums stay in `shrubs`). `bushSpots` remembers where each
+  // bush stood and how big it was, so a tree can take its place.
+  const bushes = new Bucket(blob, shrubs.material);
+  const bushSpots = [];
   const peonyBlooms = new Bucket(new THREE.SphereGeometry(1, 12, 8), new THREE.MeshStandardMaterial({ roughness: 0.7 }));
   const chrysanthemums = new Bucket(flatDisc, flowerMaterial(flowerTexture(28, 56, 4, '#c9962a')), false);
   // Plum blossoms are tiny, so a little chunky gem shape reads better than a flat flower.
@@ -1059,12 +1092,17 @@ function buildPlants(scene, garden, slotAngles) {
   const at = (theta, r, y = 0) => V(centre.x + Math.sin(theta) * r, y, centre.z + Math.cos(theta) * r);
 
   // A round, clipped bush made of a few overlapping green blobs.
-  const shrub = (p, size) => {
+  const shrub = (p, size, into = shrubs) => {
     for (let i = 0; i < 4; i++) {
       const s = size * rand(0.55, 0.85);
-      shrubs.add(V(p.x + rand(-0.6, 0.6) * size, s * 0.75, p.z + rand(-0.6, 0.6) * size),
+      into.add(V(p.x + rand(-0.6, 0.6) * size, s * 0.75, p.z + rand(-0.6, 0.6) * size),
         V(s, s * 0.8, s), E(rand(0, 3), rand(0, 3), 0), pick(GREENS));
     }
+  };
+  // A free-standing bush: drawn with blobs for now, then swapped for a tree.
+  const bush = (p, size) => {
+    shrub(p, size, bushes);
+    bushSpots.push({ position: p, size });
   };
   // Peony: a leafy bush with big, layered blooms (a dark outer cup, a pale inner one).
   const peony = (p) => {
@@ -1134,11 +1172,11 @@ function buildPlants(scene, garden, slotAngles) {
     const p = at(theta, r);
     if (p.distanceTo(garden.pavilion.centre) < 2.6) continue; // keep the pavilion and its path clear
     const roll = random();
-    if (roll < 0.3) shrub(p, rand(0.25, 0.45));
+    if (roll < 0.3) bush(p, rand(0.25, 0.45));
     else if (roll < 0.55) peony(p);
     else if (roll < 0.85) chrysanthemum(p);
     else if (roll < 0.92) rock(p);
-    else shrub(p, rand(0.2, 0.3));
+    else bush(p, rand(0.2, 0.3));
   }
   // Plum trees, spaced out round the inner bed.
   for (let i = 0; i < 10; i++) {
@@ -1152,10 +1190,142 @@ function buildPlants(scene, garden, slotAngles) {
     const theta = arc / R;
     if (nearArt(theta) || Math.abs(Math.sin(theta) * wallR) < 1.6) continue;
     const p = at(theta, rand(R + PATH_HALF + 0.3, wallR - 0.4));
-    if (random() < 0.6) chrysanthemum(p); else shrub(p, rand(0.2, 0.3));
+    if (random() < 0.6) chrysanthemum(p); else bush(p, rand(0.2, 0.3));
   }
 
   for (const bucket of [shrubs, peonyBlooms, chrysanthemums, blossoms, branches, rocks]) bucket.build(scene);
+  const codeBushes = bushes.build(scene);
+  loadBushTrees(scene, codeBushes, bushSpots);
+}
+
+// ---------- MILLIE'S BUSH TREE ----------
+// public/trees/simple_tree.glb is Millie's little tree model. It takes the
+// place of EVERY free-standing bush in the garden: same spot, and as big as
+// the bush it replaces (a bigger bush makes a bigger tree).
+// It was shrunk from 2.1 MB to 285 KB: the trunk went from 29,000 triangles
+// to 4,300 (you can hardly see it under the leaves), the leaves were kept
+// as they were, and the file is squeezed with meshopt.
+// Like the lily pads, the code bushes stay until the model has loaded, so
+// if the file is missing you still get bushes rather than bare soil.
+// All the trees share ONE InstancedMesh per part (trunk, leaves): about 60
+// trees cost just 2 draw calls.
+// meshopt stores positions as small whole numbers between -1 and 1 (that's
+// part of how it squeezes the file). If we move or stretch those numbers
+// they can't go past 1, so the tree gets squashed into a box! `unsqueeze`
+// turns them back into ordinary decimal numbers first.
+function unsqueeze(geometry) {
+  for (const name of Object.keys(geometry.attributes)) {
+    const old = geometry.getAttribute(name);
+    if (old.array instanceof Float32Array && !old.normalized) continue;
+    const numbers = new Float32Array(old.count * old.itemSize);
+    for (let i = 0; i < old.count; i++) {
+      for (let k = 0; k < old.itemSize; k++) numbers[i * old.itemSize + k] = old.getComponent(i, k);
+    }
+    geometry.setAttribute(name, new THREE.BufferAttribute(numbers, old.itemSize));
+  }
+  return geometry;
+}
+const BUSH_TREE_FILE = '/trees/simple_tree.glb';
+const BUSH_TREE_HEIGHT = 3; // tree height = 3 x the bush's size (about 0.6 to 1.35 m tall)
+// Tints multiply the model's own colours, so each tree is a slightly different green.
+const BUSH_TREE_TINTS = [0xffffff, 0xeef6e2, 0xf8ffea, 0xdfeccf, 0xfff8e8];
+function loadBushTrees(scene, codeBushes, bushSpots) {
+  loadModelLoader().loadAsync(BUSH_TREE_FILE).then((gltf) => {
+    const random = seededRandom(31); // same turns every visit
+    const trees = bushSpots.map(({ position, size }) => ({
+      position,
+      turn: random() * Math.PI * 2,
+      height: size * BUSH_TREE_HEIGHT * (0.9 + random() * 0.2),
+      tint: BUSH_TREE_TINTS[Math.floor(random() * BUSH_TREE_TINTS.length)],
+    }));
+    plantCopies(scene, bakeOneUnitTall(gltf), trees);
+    scene.remove(codeBushes); // out with the blob bushes
+  }).catch((error) => console.warn('Bush tree model failed, keeping the code bushes:', error));
+}
+
+// ---------- MILLIE'S BAMBOO ----------
+// public/trees/bamboo.glb is Millie's bamboo: a clump of three stalks. Her
+// OBJ (63 MB, 425,000 triangles, plus 6 PNG textures) was turned into one
+// glb, then shrunk to about 5 MB: 132,000 triangles, WebP textures, meshopt.
+// Bamboo against a white wall is a classic Chinese garden picture, so the
+// clumps stand in the outer bed with their backs to the ring wall, poking
+// up above it. They keep clear of the artworks, the leak windows and the
+// two gates. One InstancedMesh per part again: all clumps = 2 draw calls.
+const BAMBOO_FILE = '/trees/bamboo.glb';
+const BAMBOO_HEIGHT = [3.4, 4.2];  // metres; the wall is 3.2, so the tops show over it
+const BAMBOO_FROM_WALL = 0.65;     // the clump's middle, this far in from the wall
+const BAMBOO_SPACING = 3.5;        // at least this far apart, measured along the wall
+function plantBamboo(scene, garden, slotAngles) {
+  const { centre, wallR } = garden;
+  const random = seededRandom(88);
+  // How far apart two angles are, as a distance along the wall.
+  const apart = (a, b) => Math.abs(((a - b + Math.PI * 3) % (Math.PI * 2)) - Math.PI) * wallR;
+  const clumps = [];
+  let last = -Infinity;
+  for (let arc = 0; arc < Math.PI * 2 * wallR; arc += 0.25) {
+    const theta = arc / wallR;
+    const clear = slotAngles.every((a) => apart(theta, a) > 2.2)            // not in front of art
+      && (garden.windowAngles || []).every((a) => apart(theta, a) > 1.8)   // not hiding a leak window
+      && apart(theta, 0) > 4.5 && apart(theta, Math.PI) > 4.5;             // not in a gateway
+    if (!clear || arc - last < BAMBOO_SPACING) continue;
+    last = arc;
+    const r = wallR - BAMBOO_FROM_WALL;
+    clumps.push({
+      position: V(centre.x + Math.sin(theta) * r, 0, centre.z + Math.cos(theta) * r),
+      // Turn the clump so its wide side runs along the wall (sometimes flipped round).
+      turn: theta + (random() < 0.5 ? 0 : Math.PI),
+      height: BAMBOO_HEIGHT[0] + random() * (BAMBOO_HEIGHT[1] - BAMBOO_HEIGHT[0]),
+      tint: 0xffffff,
+    });
+  }
+  loadModelLoader().loadAsync(BAMBOO_FILE)
+    .then((gltf) => plantCopies(scene, bakeOneUnitTall(gltf), clumps))
+    .catch((error) => console.warn('Bamboo model failed, so no bamboo:', error));
+}
+
+// ---------- HELPERS FOR MODEL PLANTS ----------
+// A GLTFLoader that can open meshopt-squeezed files.
+function loadModelLoader() {
+  const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder);
+  return loader;
+}
+// Bake each part of a model (e.g. trunk, leaves) into one geometry: base at
+// y = 0, middle over (0, 0), exactly 1 unit tall. Then a copy's scale IS its
+// height in metres.
+function bakeOneUnitTall(gltf) {
+  gltf.scene.updateMatrixWorld(true);
+  const parts = [];
+  gltf.scene.traverse((child) => {
+    if (child.isMesh) parts.push({ geometry: unsqueeze(child.geometry.clone()).applyMatrix4(child.matrixWorld), material: child.material });
+  });
+  const box = new THREE.Box3();
+  for (const part of parts) { part.geometry.computeBoundingBox(); box.union(part.geometry.boundingBox); }
+  const scale = 1 / (box.max.y - box.min.y);
+  for (const part of parts) {
+    part.geometry.translate(-(box.min.x + box.max.x) / 2, -box.min.y, -(box.min.z + box.max.z) / 2);
+    part.geometry.scale(scale, scale, scale);
+  }
+  return parts;
+}
+// One InstancedMesh per part, with a copy at each { position, turn, height, tint }.
+// Every part gets the same list, so trunk and leaves line up.
+function plantCopies(scene, parts, copies) {
+  const dummy = new THREE.Object3D();
+  const tint = new THREE.Color();
+  for (const part of parts) {
+    const mesh = new THREE.InstancedMesh(part.geometry, part.material, copies.length);
+    copies.forEach((copy, i) => {
+      dummy.position.set(copy.position.x, 0, copy.position.z);
+      dummy.rotation.set(0, copy.turn, 0);
+      dummy.scale.setScalar(copy.height);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+      mesh.setColorAt(i, tint.set(copy.tint)); // tints multiply the model's own colours
+    });
+    mesh.castShadow = mesh.receiveShadow = true;
+    scene.add(mesh);
+  }
 }
 
 // ---------- STONE LANTERNS ----------

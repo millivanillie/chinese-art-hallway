@@ -226,6 +226,7 @@ export const PERIODS = [
     startYear: 1115,
     endYear: 1234,
     length: SECTION_LENGTH,
+    pieces: 4,                     // 4, not 5: the exit moon gate takes up the middle of Jin's wall
     look: {
       sky: 0xd6dde3, fogNear: 18, fogFar: 70, // cool northern sky
       path: 0x9a9a92,                          // (stone paving is used instead, see style)
