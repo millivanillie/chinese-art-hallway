@@ -633,80 +633,26 @@ function buildPond(scene, garden) {
   scene.add(rocks);
   loadPondRocks(scene, garden, rocks); // Millie's river rocks replace these when they load
 
-  // Lily pads: flat green circles with a notch, floating on the water.
-  const padGeometry = new THREE.CircleGeometry(0.28, 14, 0.3, Math.PI * 2 - 0.6);
-  padGeometry.rotateX(-Math.PI / 2);
-  const padCount = 70;
-  const pads = new THREE.InstancedMesh(padGeometry,
-    new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide, ...layer(1) }), padCount);
-  pads.userData.noCastShadow = true;
-  const padSpots = [];
-  for (let i = 0; i < padCount; i++) {
-    // Pads gather in clusters, and keep clear of the bridge in the middle.
+  // Lily pads: we only work out WHERE they go here (a matrix each: place,
+  // turn, size). Millie's lily-pad and water-lily models are put there by
+  // loadWaterLilies once they load. (Millie: only her models, no code pads.)
+  const padMatrices = [];
+  for (let tries = 0; tries < LILY_PAD_TRIES; tries++) {
+    // Pads keep clear of the bridge in the middle and the pavilion.
     const a = rand(0, Math.PI * 2), r = rand(2.5, pondR - 0.6);
     const x = Math.sin(a) * r, z = Math.cos(a) * r;
     if (Math.abs(x) < 2.3 || nearPavilion(garden, x, z, 2.4)) continue;
-    padSpots.push([x, z]);
     dummy.position.copy(at(x, WATER_Y + 0.01, z));
     dummy.rotation.set(0, rand(0, 6.3), 0);
     dummy.scale.setScalar(rand(0.6, 1.5));
     dummy.updateMatrix();
-    pads.setMatrixAt(padSpots.length - 1, dummy.matrix);
-    pads.setColorAt(padSpots.length - 1, colour.set(pick([0x4f7a32, 0x5c8a38, 0x44702c, 0x6a9040])));
+    padMatrices.push(dummy.matrix.clone());
   }
-  pads.count = padSpots.length; // only draw the ones we placed
-  scene.add(pads);
-
-  // Lotus flowers: a cup of pink petals with a yellow centre, on some of the pads.
-  // Plus a few big lotus leaves standing up out of the water on stems.
-  const petal = new THREE.SphereGeometry(1, 8, 6);
-  petal.scale(0.035, 0.1, 0.018);
-  petal.translate(0, 0.08, 0); // so it tips outward from its bottom end
-  const petalMaterials = [0xf2a0bc, 0xf8c8d8, 0xe67fa3].map((color) => new THREE.MeshStandardMaterial({ color, emissive: 0x220008 }));
-  const centreMaterial = new THREE.MeshStandardMaterial({ color: 0xe8c840 });
-  const stemMaterial = new THREE.MeshStandardMaterial({ color: 0x4a6a2a });
-  const leafMaterial = new THREE.MeshStandardMaterial({ color: 0x4d7f34, side: THREE.DoubleSide });
-  const codeFlowers = []; // swapped for Millie's water lilies when they load
-  const lilySpots = [];   // which pads get a flower
-  for (let i = 0; i < 16 && i < padSpots.length; i++) {
-    const [x, z] = padSpots[i * 3 % padSpots.length];
-    lilySpots.push(i * 3 % padSpots.length);
-    const flower = new THREE.Group();
-    const material = pick(petalMaterials);
-    for (let k = 0; k < 10; k++) { // two rings of petals, the inner ring more upright
-      const p = new THREE.Mesh(petal, material);
-      const inner = k >= 6;
-      p.rotation.set(inner ? 0.35 : 0.8, ((k % 6) / 6) * Math.PI * 2 + (inner ? 0.5 : 0), 0, 'YXZ');
-      p.userData.noCastShadow = true;
-      flower.add(p);
-    }
-    const middle = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.03, 0.04, 10), centreMaterial);
-    middle.position.y = 0.04;
-    flower.add(middle);
-    const raised = random() < 0.4; // some flowers stand on a stem above the water
-    flower.position.copy(at(x + rand(-0.1, 0.1), WATER_Y + (raised ? 0.35 : 0.02), z + rand(-0.1, 0.1)));
-    scene.add(flower);
-    codeFlowers.push(flower);
-    if (raised) {
-      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.36, 4), stemMaterial);
-      stem.position.copy(flower.position).setY(WATER_Y + 0.17);
-      scene.add(stem);
-      codeFlowers.push(stem);
-    }
-  }
-  loadWaterLilies(scene, pads, codeFlowers, lilySpots); // Millie's lilies + pads replace these
-  for (let i = 0; i < 10; i++) { // standing lotus leaves
-    const a = rand(0, Math.PI * 2), r = rand(3, pondR - 0.8);
-    const x = Math.sin(a) * r, z = Math.cos(a) * r;
-    if (Math.abs(x) < 2.3 || nearPavilion(garden, x, z, 2.4)) continue;
-    const height = rand(0.3, 0.7);
-    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, height, 4), stemMaterial);
-    stem.position.copy(at(x, WATER_Y + height / 2, z));
-    const leaf = new THREE.Mesh(new THREE.ConeGeometry(0.35, 0.12, 16, 1, true), leafMaterial); // an upside-down shallow cup
-    leaf.rotation.set(Math.PI + rand(-0.3, 0.3), 0, rand(-0.3, 0.3));
-    leaf.position.copy(at(x, WATER_Y + height + 0.04, z));
-    scene.add(stem, leaf);
-  }
+  // Which pads get a water-lily flower: every few pads, LILY_FLOWERS in all.
+  const lilySpots = [];
+  const every = Math.max(1, Math.floor(padMatrices.length / LILY_FLOWERS));
+  for (let i = 0; i < LILY_FLOWERS && i * every < padMatrices.length; i++) lilySpots.push(i * every);
+  loadWaterLilies(scene, padMatrices, lilySpots);
 
   // Koi: each one swims its own oval loop at its own speed and depth.
   const textures = ['kohaku', 'kohaku', 'ogon', 'showa', 'kohaku', 'ogon'].map(koiTexture);
@@ -801,10 +747,12 @@ function loadPondRocks(scene, garden, oldRocks) {
 // cost just 2 draw calls.
 const PAD_FILE = '/water/lily-pad.glb';
 const LILY_FILE = '/water/lily-flower.glb';
-const PAD_LENGTH = 0.56;   // the code pads were 0.56 across, before their random size
+const PAD_LENGTH = 0.56;   // a pad is 0.56 across, before its random size
 const LILY_ACROSS = 0.3;   // a water lily flower, about 30 cm wide
-const PAD_LIFT = 0.04;     // a little higher than the code pads, so the ripples don't wash over them
-function loadWaterLilies(scene, oldPads, codeFlowers, lilySpots) {
+const PAD_LIFT = 0.04;     // lifted a little, so the ripples don't wash over them
+const LILY_PAD_TRIES = 220; // how many pad spots to try (about 150 survive, clear of the bridge)
+const LILY_FLOWERS = 40;    // how many pads get a flower
+function loadWaterLilies(scene, padMatrices, lilySpots) {
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder); // both files are compressed with meshopt
   // Bake a model into one geometry: centred, base at y = 0, `size` across.
@@ -826,11 +774,11 @@ function loadWaterLilies(scene, oldPads, codeFlowers, lilySpots) {
   };
   const padMatrix = new THREE.Matrix4();
   Promise.all([loader.loadAsync(PAD_FILE), loader.loadAsync(LILY_FILE)]).then(([padGltf, lilyGltf]) => {
-    // 1. Pads: one copy at each old pad's matrix (same place, turn and size).
+    // 1. Pads: one copy at each planned spot (its place, turn and size).
     for (const part of bake(padGltf, PAD_LENGTH)) {
-      const pads = new THREE.InstancedMesh(part.geometry, part.material, oldPads.count);
-      for (let i = 0; i < oldPads.count; i++) {
-        oldPads.getMatrixAt(i, padMatrix);
+      const pads = new THREE.InstancedMesh(part.geometry, part.material, padMatrices.length);
+      for (let i = 0; i < padMatrices.length; i++) {
+        padMatrix.copy(padMatrices[i]);
         padMatrix.elements[13] += PAD_LIFT; // elements[13] is the y of the position
         pads.setMatrixAt(i, padMatrix);
       }
@@ -850,7 +798,7 @@ function loadWaterLilies(scene, oldPads, codeFlowers, lilySpots) {
       part.material.emissiveIntensity = 0.3;
       const lilies = new THREE.InstancedMesh(part.geometry, part.material, lilySpots.length);
       lilySpots.forEach((padIndex, i) => {
-        oldPads.getMatrixAt(padIndex, padMatrix);
+        padMatrix.copy(padMatrices[padIndex]);
         position.setFromMatrixPosition(padMatrix);
         dummy.position.set(position.x, position.y + PAD_LIFT + 0.004, position.z); // resting on the pad
         dummy.rotation.set(0, random() * Math.PI * 2, 0);
@@ -861,10 +809,7 @@ function loadWaterLilies(scene, oldPads, codeFlowers, lilySpots) {
       lilies.userData.noCastShadow = true;
       scene.add(lilies);
     }
-    // 3. Out with the code pads and pink code flowers.
-    scene.remove(oldPads);
-    for (const flower of codeFlowers) scene.remove(flower);
-  }).catch((error) => console.warn('Water lilies failed, keeping the simple pads and flowers:', error));
+  }).catch((error) => console.warn('Water lilies failed to load:', error));
 }
 
 // ---------- MILLIE'S KOI MODEL ----------
@@ -1013,9 +958,12 @@ function buildBridgeRailings(scene, points, stone, deckTop) {
 }
 
 // ---------- PLANTS ----------
-// To keep it fast, every bush, bloom and blossom of the same kind is a copy
-// in ONE InstancedMesh (like the leaves and roof tiles). `Bucket` collects
-// positions as we go, then makes the InstancedMesh at the end.
+// Millie (Dec 12): only HER models in the garden. So the code-built peonies,
+// chrysanthemums, plum trees and blob bushes are gone. This function now
+// just decides WHERE things grow; her tree model is put there once it loads
+// (loadGardenTrees). The scholar's rocks are code-built but aren't plants,
+// so they stay.
+// `Bucket` collects copies of one shape, then makes ONE InstancedMesh.
 class Bucket {
   constructor(geometry, material, castShadow = true) {
     this.geometry = geometry; this.material = material;
@@ -1036,122 +984,23 @@ class Bucket {
     });
     mesh.userData.noCastShadow = !this.castShadow;
     scene.add(mesh);
-    return mesh; // handed back so it can be swapped out later (see the bush trees)
+    return mesh;
   }
 }
-
-// A flower texture with see-through background (alpha): `petals` petals
-// around a centre. White, so each copy can be tinted with its own colour.
-function flowerTexture(petals, petalLength, petalWidth, centreColour) {
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 128;
-  const ctx = canvas.getContext('2d');
-  ctx.translate(64, 64);
-  for (let i = 0; i < petals; i++) {
-    ctx.rotate((Math.PI * 2) / petals);
-    ctx.fillStyle = i % 2 ? '#ffffff' : '#ececec';
-    ctx.beginPath(); ctx.ellipse(0, -petalLength / 2, petalWidth, petalLength / 2, 0, 0, Math.PI * 2); ctx.fill();
-  }
-  ctx.fillStyle = centreColour;
-  ctx.beginPath(); ctx.arc(0, 0, 10, 0, Math.PI * 2); ctx.fill();
-  const t = new THREE.CanvasTexture(canvas);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-// alphaTest: pixels more see-through than 0.5 aren't drawn at all, giving crisp petal edges.
-const flowerMaterial = (texture) => new THREE.MeshStandardMaterial({ map: texture, alphaTest: 0.5, side: THREE.DoubleSide });
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const E = (x = 0, y = 0, z = 0) => new THREE.Euler(x, y, z);
 
+const TALL_TREES = 18;              // bigger trees spaced round the inner bed
+const TALL_TREE_HEIGHT = [2.2, 3.2]; // metres
 function buildPlants(scene, garden, slotAngles) {
   const { centre, R, wallR, pondR } = garden;
-  const blob = new THREE.IcosahedronGeometry(1, 1);
-  const flatDisc = new THREE.CircleGeometry(1, 20);
-  flatDisc.rotateX(-Math.PI / 2); // lie flat, facing up
-
-  const shrubs = new Bucket(blob, new THREE.MeshStandardMaterial({ flatShading: true }));
-  // The free-standing bushes get their OWN bucket, so that once Millie's tree
-  // model loads we can remove just them (the green mounds under the peonies
-  // and chrysanthemums stay in `shrubs`). `bushSpots` remembers where each
-  // bush stood and how big it was, so a tree can take its place.
-  const bushes = new Bucket(blob, shrubs.material);
-  const bushSpots = [];
-  const peonyBlooms = new Bucket(new THREE.SphereGeometry(1, 12, 8), new THREE.MeshStandardMaterial({ roughness: 0.7 }));
-  const chrysanthemums = new Bucket(flatDisc, flowerMaterial(flowerTexture(28, 56, 4, '#c9962a')), false);
-  // Plum blossoms are tiny, so a little chunky gem shape reads better than a flat flower.
-  const blossoms = new Bucket(new THREE.IcosahedronGeometry(1, 0),
-    new THREE.MeshStandardMaterial({ flatShading: true, emissive: 0x3a1020 }), false);
-  const branches = new Bucket(new THREE.CylinderGeometry(0.6, 1, 1, 5), new THREE.MeshStandardMaterial({ color: 0x3a2a22, flatShading: true }));
   const rocks = new Bucket(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshStandardMaterial({ flatShading: true, roughness: 0.95 }));
-
-  const GREENS = [0x355f2a, 0x2f5525, 0x41702f, 0x3c6a34, 0x4a7a36];
-  const PEONY = [0xf2a7bd, 0xe0457a, 0xfbe9ee, 0xc8204a, 0xf6c1cf];
-  const CHRYS = [0xf2c230, 0xf08a24, 0xfaf6ea, 0xd96a2a, 0xe8d65a];
-  const PLUM = [0xf7c3d2, 0xfbeef2, 0xf0a3bb];
   const at = (theta, r, y = 0) => V(centre.x + Math.sin(theta) * r, y, centre.z + Math.cos(theta) * r);
+  const bushSpots = []; // { position, height } for bush-sized trees
+  const tallSpots = []; // { position, height } for the bigger trees
+  const bush = (p, size) => bushSpots.push({ position: p, height: size * BUSH_TREE_HEIGHT * rand(0.9, 1.1) });
 
-  // A round, clipped bush made of a few overlapping green blobs.
-  const shrub = (p, size, into = shrubs) => {
-    for (let i = 0; i < 4; i++) {
-      const s = size * rand(0.55, 0.85);
-      into.add(V(p.x + rand(-0.6, 0.6) * size, s * 0.75, p.z + rand(-0.6, 0.6) * size),
-        V(s, s * 0.8, s), E(rand(0, 3), rand(0, 3), 0), pick(GREENS));
-    }
-  };
-  // A free-standing bush: drawn with blobs for now, then swapped for a tree.
-  const bush = (p, size) => {
-    shrub(p, size, bushes);
-    bushSpots.push({ position: p, size });
-  };
-  // Peony: a leafy bush with big, layered blooms (a dark outer cup, a pale inner one).
-  const peony = (p) => {
-    shrub(p, 0.32);
-    const colour = pick(PEONY);
-    for (let i = 0; i < 5; i++) {
-      const b = V(p.x + rand(-0.3, 0.3), rand(0.45, 0.65), p.z + rand(-0.3, 0.3));
-      const s = rand(0.08, 0.12);
-      peonyBlooms.add(b, V(s, s * 0.6, s), E(), colour);
-      peonyBlooms.add(V(b.x, b.y + s * 0.35, b.z), V(s * 0.6, s * 0.45, s * 0.6), E(), 0xfff0f3);
-    }
-  };
-  // Chrysanthemums: a low green mound covered in little many-petalled flowers.
-  const chrysanthemum = (p) => {
-    const s = rand(0.2, 0.28);
-    shrubs.add(V(p.x, s * 0.6, p.z), V(s * 1.3, s, s * 1.3), E(0, rand(0, 3), 0), pick(GREENS));
-    const colour = pick(CHRYS);
-    for (let i = 0; i < 9; i++) {
-      const a = rand(0, Math.PI * 2), r = rand(0, s * 1.1);
-      chrysanthemums.add(V(p.x + Math.sin(a) * r, s * 1.3 + rand(-0.05, 0.03), p.z + Math.cos(a) * r),
-        V(0.085, 1, 0.085).multiplyScalar(rand(0.8, 1.2)).setY(1), E(rand(-0.3, 0.3), 0, rand(-0.3, 0.3)), colour);
-    }
-  };
-  // Plum tree: a short, crooked dark trunk that splits into twisty branches,
-  // with pale pink and white five-petalled blossoms along them.
-  const plumTree = (p) => {
-    const grow = (from, dir, length, thickness, depth) => {
-      const to = from.clone().addScaledVector(dir, length);
-      const mid = from.clone().add(to).multiplyScalar(0.5);
-      const q = new THREE.Quaternion().setFromUnitVectors(V(0, 1, 0), dir);
-      branches.add(mid, V(thickness, length, thickness), new THREE.Euler().setFromQuaternion(q), 0xffffff);
-      if (depth === 0 || length < 0.25) {
-        for (let k = 0; k < 24; k++) { // blossoms gather at the twig ends
-          blossoms.add(to.clone().add(V(rand(-0.25, 0.25), rand(-0.2, 0.2), rand(-0.25, 0.25))),
-            V(1, 1, 1).multiplyScalar(rand(0.03, 0.05)), E(rand(-1.5, 1.5), rand(0, 6), rand(-1.5, 1.5)), pick(PLUM));
-        }
-        return;
-      }
-      for (let k = 0; k < 2; k++) { // split in two, each bending a different way
-        const bend = dir.clone().add(V(rand(-0.8, 0.8), rand(-0.1, 0.5), rand(-0.8, 0.8))).normalize();
-        grow(to, bend, length * rand(0.6, 0.8), thickness * 0.65, depth - 1);
-      }
-      for (let k = 0; k < 10; k++) { // and blossoms dotted along the branch itself
-        blossoms.add(from.clone().lerp(to, random()).add(V(rand(-0.06, 0.06), 0.03, rand(-0.06, 0.06))),
-          V(1, 1, 1).multiplyScalar(rand(0.025, 0.04)), E(rand(-1, 1), rand(0, 6), rand(-1, 1)), pick(PLUM));
-      }
-    };
-    grow(p.clone(), V(rand(-0.2, 0.2), 1, rand(-0.2, 0.2)).normalize(), rand(0.8, 1.1), 0.07, 3);
-  };
   // A garden rock (a "scholar's rock"): tall, pale and lumpy.
   const rock = (p) => {
     const s = rand(0.3, 0.55);
@@ -1162,53 +1011,45 @@ function buildPlants(scene, garden, slotAngles) {
   const nearBridge = (theta, r) => Math.abs(Math.sin(theta) * r) < 1.4;
   // Keep the outer bed clear in front of the artworks and 3D models.
   const nearArt = (theta) => slotAngles.some((a) => Math.abs(((theta - a + Math.PI * 3) % (Math.PI * 2)) - Math.PI) * R < 0.9);
+  const nearPavilionPath = (p) => p.distanceTo(garden.pavilion.centre) < 2.6;
 
-  // INNER BED (between the path and the pond): the main planting.
+  // INNER BED (between the path and the pond): bush-sized trees, a few rocks.
   const innerMin = pondR + 0.5, innerMax = R - PATH_HALF - 0.25;
-  for (let arc = 0.6; arc < Math.PI * 2 * R; arc += rand(0.5, 0.9)) {
+  for (let arc = 0.3; arc < Math.PI * 2 * R; arc += rand(0.4, 0.65)) {
     const theta = arc / R;
     const r = rand(innerMin, innerMax);
-    if (nearBridge(theta, r) || Math.abs(Math.cos(theta)) > 0.97 && Math.abs(Math.sin(theta) * r) < 1.6) continue;
+    if (nearBridge(theta, r)) continue;
     const p = at(theta, r);
-    if (p.distanceTo(garden.pavilion.centre) < 2.6) continue; // keep the pavilion and its path clear
-    const roll = random();
-    if (roll < 0.3) bush(p, rand(0.25, 0.45));
-    else if (roll < 0.55) peony(p);
-    else if (roll < 0.85) chrysanthemum(p);
-    else if (roll < 0.92) rock(p);
-    else bush(p, rand(0.2, 0.3));
+    if (nearPavilionPath(p)) continue;
+    if (random() < 0.08) rock(p); else bush(p, rand(0.22, 0.45));
   }
-  // Plum trees, spaced out round the inner bed.
-  for (let i = 0; i < 10; i++) {
-    const theta = ((i + 0.5) / 10) * Math.PI * 2 + rand(-0.1, 0.1);
-    const r = rand(innerMin + 0.3, innerMax - 0.3);
-    if (nearBridge(theta, r) || at(theta, r).distanceTo(garden.pavilion.centre) < 3) continue;
-    plumTree(at(theta, r));
+  // Bigger trees, spaced out round the inner bed (where the plum trees were).
+  for (let i = 0; i < TALL_TREES; i++) {
+    const theta = ((i + 0.5) / TALL_TREES) * Math.PI * 2 + rand(-0.08, 0.08);
+    const r = rand(innerMin + 0.4, innerMax - 0.4);
+    const p = at(theta, r);
+    if (nearBridge(theta, r) || p.distanceTo(garden.pavilion.centre) < 3) continue;
+    tallSpots.push({ position: p, height: rand(TALL_TREE_HEIGHT[0], TALL_TREE_HEIGHT[1]) });
   }
-  // OUTER BED (by the wall): low planting, keeping clear of the art.
-  for (let arc = 0.4; arc < Math.PI * 2 * R; arc += rand(0.6, 1.1)) {
+  // OUTER BED (by the wall): bush-sized trees, keeping clear of the art.
+  for (let arc = 0.2; arc < Math.PI * 2 * R; arc += rand(0.45, 0.75)) {
     const theta = arc / R;
     if (nearArt(theta) || Math.abs(Math.sin(theta) * wallR) < 1.6) continue;
-    const p = at(theta, rand(R + PATH_HALF + 0.3, wallR - 0.4));
-    if (random() < 0.6) chrysanthemum(p); else bush(p, rand(0.2, 0.3));
+    bush(at(theta, rand(R + PATH_HALF + 0.3, wallR - 0.4)), rand(0.2, 0.32));
   }
 
-  for (const bucket of [shrubs, peonyBlooms, chrysanthemums, blossoms, branches, rocks]) bucket.build(scene);
-  const codeBushes = bushes.build(scene);
-  loadBushTrees(scene, codeBushes, bushSpots);
+  rocks.build(scene);
+  loadGardenTrees(scene, bushSpots, tallSpots);
 }
 
-// ---------- MILLIE'S BUSH TREE ----------
-// public/trees/simple_tree.glb is Millie's little tree model. It takes the
-// place of EVERY free-standing bush in the garden: same spot, and as big as
-// the bush it replaces (a bigger bush makes a bigger tree).
-// It was shrunk from 2.1 MB to 285 KB: the trunk went from 29,000 triangles
-// to 4,300 (you can hardly see it under the leaves), the leaves were kept
-// as they were, and the file is squeezed with meshopt.
-// Like the lily pads, the code bushes stay until the model has loaded, so
-// if the file is missing you still get bushes rather than bare soil.
-// All the trees share ONE InstancedMesh per part (trunk, leaves): about 60
-// trees cost just 2 draw calls.
+// ---------- MILLIE'S TREE MODEL ----------
+// public/trees/simple_tree.glb is Millie's little tree. It's used twice:
+//  - BIG trees (2.2-3.2 m) round the inner bed use the full model,
+//  - the ~200 bush-sized trees use public/trees/simple_tree_bush.glb, the
+//    same tree with half its leaves taken out (13,700 triangles, not
+//    23,500). Small trees don't need every leaf, and it keeps the garden fast.
+// Both files: trunk simplified 29,000 -> 4,300 triangles, squeezed with meshopt.
+// All copies of one file share ONE InstancedMesh per part (trunk, leaves).
 // meshopt stores positions as small whole numbers between -1 and 1 (that's
 // part of how it squeezes the file). If we move or stretch those numbers
 // they can't go past 1, so the tree gets squashed into a box! `unsqueeze`
@@ -1225,36 +1066,43 @@ function unsqueeze(geometry) {
   }
   return geometry;
 }
-const BUSH_TREE_FILE = '/trees/simple_tree.glb';
-const BUSH_TREE_HEIGHT = 3; // tree height = 3 x the bush's size (about 0.6 to 1.35 m tall)
+const TREE_FILE = '/trees/simple_tree.glb';
+const BUSH_TREE_FILE = '/trees/simple_tree_bush.glb';
+const BUSH_TREE_HEIGHT = 3; // a bush-sized tree is 3 x its "size" tall (about 0.6 to 1.35 m)
 // Tints multiply the model's own colours, so each tree is a slightly different green.
 const BUSH_TREE_TINTS = [0xffffff, 0xeef6e2, 0xf8ffea, 0xdfeccf, 0xfff8e8];
-function loadBushTrees(scene, codeBushes, bushSpots) {
-  loadModelLoader().loadAsync(BUSH_TREE_FILE).then((gltf) => {
-    const random = seededRandom(31); // same turns every visit
-    const trees = bushSpots.map(({ position, size }) => ({
-      position,
-      turn: random() * Math.PI * 2,
-      height: size * BUSH_TREE_HEIGHT * (0.9 + random() * 0.2),
-      tint: BUSH_TREE_TINTS[Math.floor(random() * BUSH_TREE_TINTS.length)],
-    }));
-    plantCopies(scene, bakeOneUnitTall(gltf), trees);
-    scene.remove(codeBushes); // out with the blob bushes
-  }).catch((error) => console.warn('Bush tree model failed, keeping the code bushes:', error));
+function loadGardenTrees(scene, bushSpots, tallSpots) {
+  const random = seededRandom(31); // same turns and tints every visit
+  const dress = (spots) => spots.map(({ position, height }) => ({
+    position, height,
+    turn: random() * Math.PI * 2,
+    tint: BUSH_TREE_TINTS[Math.floor(random() * BUSH_TREE_TINTS.length)],
+  }));
+  const bushes = dress(bushSpots), tall = dress(tallSpots);
+  const loader = loadModelLoader();
+  loader.loadAsync(BUSH_TREE_FILE)
+    .then((gltf) => plantCopies(scene, bakeOneUnitTall(gltf), bushes))
+    .catch((error) => console.warn('Bush tree model failed to load:', error));
+  loader.loadAsync(TREE_FILE)
+    .then((gltf) => plantCopies(scene, bakeOneUnitTall(gltf), tall))
+    .catch((error) => console.warn('Tree model failed to load:', error));
 }
 
 // ---------- MILLIE'S BAMBOO ----------
 // public/trees/bamboo.glb is Millie's bamboo: a clump of three stalks. Her
 // OBJ (63 MB, 425,000 triangles, plus 6 PNG textures) was turned into one
-// glb, then shrunk to about 5 MB: 132,000 triangles, WebP textures, meshopt.
+// glb, then shrunk to about 3.6 MB: 48,000 triangles (the stalks were cut
+// right down with a 'sloppy' simplify, since they're plain tubes), WebP
+// textures, meshopt. Light enough for dozens of clumps.
 // Bamboo against a white wall is a classic Chinese garden picture, so the
 // clumps stand in the outer bed with their backs to the ring wall, poking
 // up above it. They keep clear of the artworks, the leak windows and the
 // two gates. One InstancedMesh per part again: all clumps = 2 draw calls.
 const BAMBOO_FILE = '/trees/bamboo.glb';
 const BAMBOO_HEIGHT = [3.4, 4.2];  // metres; the wall is 3.2, so the tops show over it
+const BAMBOO_INNER_GROVES = 8;   // groves of 2-3 clumps in the inner bed
 const BAMBOO_FROM_WALL = 0.65;     // the clump's middle, this far in from the wall
-const BAMBOO_SPACING = 3.5;        // at least this far apart, measured along the wall
+const BAMBOO_SPACING = 1.4;        // at least this far apart along the wall: close enough to make a grove
 function plantBamboo(scene, garden, slotAngles) {
   const { centre, wallR } = garden;
   const random = seededRandom(88);
@@ -1264,7 +1112,7 @@ function plantBamboo(scene, garden, slotAngles) {
   let last = -Infinity;
   for (let arc = 0; arc < Math.PI * 2 * wallR; arc += 0.25) {
     const theta = arc / wallR;
-    const clear = slotAngles.every((a) => apart(theta, a) > 2.2)            // not in front of art
+    const clear = slotAngles.every((a) => apart(theta, a) > 1.8)            // not in front of art
       && (garden.windowAngles || []).every((a) => apart(theta, a) > 1.8)   // not hiding a leak window
       && apart(theta, 0) > 4.5 && apart(theta, Math.PI) > 4.5;             // not in a gateway
     if (!clear || arc - last < BAMBOO_SPACING) continue;
@@ -1277,6 +1125,25 @@ function plantBamboo(scene, garden, slotAngles) {
       height: BAMBOO_HEIGHT[0] + random() * (BAMBOO_HEIGHT[1] - BAMBOO_HEIGHT[0]),
       tint: 0xffffff,
     });
+  }
+  // Small groves in the inner bed too, between the path and the pond: two or
+  // three clumps each, a little shorter, spaced round the ring.
+  const { R, pondR } = garden;
+  const innerR = (pondR + 0.5 + R - 1.25) / 2; // middle of the inner bed
+  for (let i = 0; i < BAMBOO_INNER_GROVES; i++) {
+    const theta = ((i + 0.25) / BAMBOO_INNER_GROVES) * Math.PI * 2;
+    const spot = V(centre.x + Math.sin(theta) * innerR, 0, centre.z + Math.cos(theta) * innerR);
+    if (Math.abs(Math.sin(theta) * innerR) < 1.8) continue;                   // the bridge
+    if (garden.pavilion && spot.distanceTo(garden.pavilion.centre) < 3) continue; // the pavilion
+    const count = 2 + Math.floor(random() * 2);
+    for (let k = 0; k < count; k++) {
+      clumps.push({
+        position: V(spot.x + (random() - 0.5) * 1.2, 0, spot.z + (random() - 0.5) * 1.2),
+        turn: random() * Math.PI * 2,
+        height: 2.6 + random() * 0.9,
+        tint: 0xffffff,
+      });
+    }
   }
   loadModelLoader().loadAsync(BAMBOO_FILE)
     .then((gltf) => plantCopies(scene, bakeOneUnitTall(gltf), clumps))
@@ -1372,7 +1239,9 @@ function buildStoneLanterns(scene, garden) {
 function buildOutsideTrees(scene, garden) {
   const { centre, wallR } = garden;
   const types = ['ginkgo', 'cathaya', 'parashorea'];
-  for (let arc = 0; arc < Math.PI * 2 * wallR; arc += rand(4.5, 6)) {
+  // Millie's ginkgo and banyan models (trees.js). Dec 12: twice as many
+  // (Millie: "add more trees"): a step of 2.5-3.5 round the wall, not 4.5-6.
+  for (let arc = 0; arc < Math.PI * 2 * wallR; arc += rand(2.5, 3.5)) {
     const theta = arc / wallR;
     // Leave the hallways to the south and north clear.
     if (Math.min(theta, Math.PI * 2 - theta) < 0.4 || Math.abs(theta - Math.PI) < 0.4) continue;
