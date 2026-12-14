@@ -84,4 +84,4 @@ The live site runs on [Netlify](https://www.netlify.com), set up in `netlify.tom
 - Stone lion: 3D scan by fosafosa on [Sketchfab](https://sketchfab.com).
 - Banyan tree: ["Big banyan tree 3d model free"](https://sketchfab.com/3d-models/big-banyan-tree-3d-model-free-730023dc312a45668e0734bf6c66c265) by [iGauravRajput](https://sketchfab.com/iGauravRajput), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Simplified and compressed for the web.
 - Museum images, data and 3D scans: Cleveland Museum of Art and The Metropolitan Museum of Art open-access collections.
-- Music: streamed from Spotify.
+- Music: [*Wai Sum Selected Hits*](https://open.spotify.com/album/5cHmlBt7YeRbqOutfVFHrG) by [Wai Sum](https://open.spotify.com/artist/0JBwPOS6jQI7jWYK9trCL5) (2011), streamed from Spotify.
