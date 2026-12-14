@@ -1,5 +1,7 @@
 # Chinese Art History Hallway
 
+**Visit it: [chinese-art-hallway.netlify.app](https://chinese-art-hallway.netlify.app/)**
+
 A 3D hallway you walk through in your browser, from the Xia dynasty to the People's Republic. Each era has its own section with real artworks from museum collections. Some pieces are 3D models you can pick up and turn around. A Spotify player plays instrumental Chinese music while you walk.
 
 Built with [three.js](https://threejs.org) and [Vite](https://vite.dev).
