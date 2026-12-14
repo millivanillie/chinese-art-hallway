@@ -23,20 +23,29 @@ export class DragLookControls extends THREE.EventDispatcher {
     this.euler = new THREE.Euler(0, 0, 0, 'YXZ');
 
     element.addEventListener('pointerdown', (e) => {
-      if (!this.isLocked || e.button !== 0) return;
+      if (!this.isLocked || e.button !== 0 || this.dragging) return; // one finger looks at a time
       this.dragging = true;
+      this.pointerId = e.pointerId;   // remember WHICH finger/mouse is dragging
+      this.lastX = e.clientX;         // and where it was, to measure each move
+      this.lastY = e.clientY;
       element.setPointerCapture(e.pointerId); // keep getting moves even off the canvas
       element.style.cursor = 'grabbing';
     });
     element.addEventListener('pointermove', (e) => {
-      if (!this.dragging) return;
+      if (!this.dragging || e.pointerId !== this.pointerId) return;
+      // How far it moved since last time. (We measure this ourselves instead of
+      // using e.movementX, because iPhones report movementX as 0 for fingers.)
+      const dx = e.clientX - this.lastX, dy = e.clientY - this.lastY;
+      this.lastX = e.clientX;
+      this.lastY = e.clientY;
       this.euler.setFromQuaternion(this.camera.quaternion);
-      this.euler.y -= e.movementX * TURN_SPEED;
-      this.euler.x -= e.movementY * TURN_SPEED;
+      this.euler.y -= dx * TURN_SPEED;
+      this.euler.x -= dy * TURN_SPEED;
       this.euler.x = THREE.MathUtils.clamp(this.euler.x, -MAX_PITCH, MAX_PITCH);
       this.camera.quaternion.setFromEuler(this.euler);
     });
-    const stop = () => {
+    const stop = (e) => {
+      if (e.pointerId !== this.pointerId) return; // another finger lifted: keep looking
       this.dragging = false;
       element.style.cursor = this.isLocked ? 'grab' : '';
     };

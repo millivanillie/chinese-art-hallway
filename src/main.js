@@ -1,5 +1,4 @@
 // Step 3: a hallway made of eras, built from the data in periods.js.
-import './assets.js'; // must be first: says where the big 3D files load from (see assets.js)
 import * as THREE from 'three';
 import { DragLookControls } from './draglook.js'; // click-and-drag to look; the mouse stays free
 import { buildHallway, showArtwork, artMeshes, PIECES_PER_PERIOD, hallPosition, placeAt, constrainVisitor, addModelSpotlight } from './hallway.js';
@@ -8,7 +7,7 @@ import { PERIODS } from './periods.js';
 import { findModel, showModel, addRequiredModels, updateModelLoading } from './models.js';
 import { setupEnvironment, updateEnvironment } from './environment.js';
 import { buildTimeline } from './timeline.js';
-import { setupMusic } from './music.js';
+import { setupMobile, updateMobile, isTouch, isNarrow, joystick } from './mobile.js'; // phones and tablets
 
 // SCENE
 const scene = new THREE.Scene();
@@ -41,6 +40,14 @@ const sections = buildHallway(scene, PERIODS);
 // SHADOWS, SKY AND WIND (see environment.js). Must come AFTER the hallway is built.
 setupEnvironment(scene, renderer, sun, camera, sections);
 
+// PHONES: lighter shadows. A 1024 shadow picture has a quarter of the pixels
+// of 2048, and plain PCF skips the extra blurring of PCFSoft. Shadows look a
+// little sharper-edged, but the phone stays cool and smooth.
+if (isTouch) {
+  sun.shadow.mapSize.set(1024, 1024);
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+}
+
 // ARTWORK: ask the museum for each era's art, one era at a time, starting
 // with the first. The hallway is already visible while this runs, and each
 // piece appears as soon as its image arrives.
@@ -71,7 +78,6 @@ async function loadAllArt() {
   }
 }
 loadAllArt(); // no await here: we start it and let the page carry on
-setupMusic(); // the Spotify player in the top-right corner (see music.js)
 
 // CONTROLS
 // The mouse is never captured: drag on the 3D view to look around, and the
@@ -191,8 +197,23 @@ function placeColumn(column, x, width, rect, below = null) {
   return top + height; // where this column ends (for stacking another under it)
 }
 
+let usedCardLayout = false;
 function layoutInfoPanel() {
   if (!lookedAtMesh || infoPanel.style.display === 'none') return;
+  // SMALL SCREENS: there's no room beside the art, so mobile.js shows the
+  // text as a card at the top instead. We just wipe the positions this
+  // function wrote on a bigger screen (in case the phone was just turned).
+  if (isNarrow()) {
+    if (!usedCardLayout) {
+      for (const el of [leftColumn, rightColumn, document.getElementById('info-desc-box')]) {
+        el.style.left = el.style.top = el.style.width = el.style.maxHeight = '';
+      }
+      infoPanel.classList.remove('docked');
+      usedCardLayout = true;
+    }
+    return;
+  }
+  usedCardLayout = false;
   const target = lookedAtMesh.userData.pivot ?? lookedAtMesh; // the whole model, or the painting
   const rect = artworkOnScreen(target);
   const w = window.innerWidth;
@@ -344,58 +365,99 @@ function updateInspecting(delta) {
   }
 }
 
-// Mouse handling while inspecting. Left button spins, right button slides.
+// Mouse and finger handling while inspecting.
+//   mouse:   left-drag spins, right-drag slides
+//   fingers: one finger spins, two fingers slide (move together) and
+//            zoom (pinch apart = closer, pinch together = further)
+// Each finger on the screen is a separate "pointer" with its own id, so we
+// keep a Map of where every pointer is right now.
 const canvas = renderer.domElement;
-let dragButton = -1;
+const pointers = new Map(); // pointerId -> { x, y, button }
 canvas.addEventListener('contextmenu', (e) => { if (inspecting) e.preventDefault(); }); // no right-click menu
 canvas.addEventListener('pointerdown', (e) => {
   if (!inspecting || !held || held.returning) return;
-  dragButton = e.button;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, button: e.button });
   canvas.setPointerCapture(e.pointerId);
 });
-canvas.addEventListener('pointerup', () => (dragButton = -1));
-canvas.addEventListener('pointermove', (e) => {
-  if (dragButton === -1 || !held || held.returning) return;
+const forget = (e) => pointers.delete(e.pointerId);
+canvas.addEventListener('pointerup', forget);
+canvas.addEventListener('pointercancel', forget);
+
+// Spin the model (dx, dy = pixels dragged).
+function spinHeld(dx, dy) {
   const up = new THREE.Vector3(0, 1, 0);
   const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
-  if (dragButton === 0) {
-    // Spin around the up-down line, and tip around the line pointing to your right.
-    // rotateOnWorldAxis turns it around a direction in the WORLD, so "left"
-    // always means your left, however the model is already turned.
-    turntable.rotateOnWorldAxis(up, e.movementX * INSPECT_SPEED);
-    turntable.rotateOnWorldAxis(right, e.movementY * INSPECT_SPEED);
-  } else if (dragButton === 2) {
-    // Slide in the flat plane facing you. Further away = bigger moves.
-    const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
-    const scale = held.distance * 0.0015;
-    turntable.position.addScaledVector(right, e.movementX * scale);
-    turntable.position.addScaledVector(camUp, -e.movementY * scale);
+  // Spin around the up-down line, and tip around the line pointing to your right.
+  // rotateOnWorldAxis turns it around a direction in the WORLD, so "left"
+  // always means your left, however the model is already turned.
+  turntable.rotateOnWorldAxis(up, dx * INSPECT_SPEED);
+  turntable.rotateOnWorldAxis(right, dy * INSPECT_SPEED);
+}
+// Slide it in the flat plane facing you. Further away = bigger moves.
+function slideHeld(dx, dy) {
+  const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+  const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+  const scale = held.distance * 0.0015;
+  turntable.position.addScaledVector(right, dx * scale);
+  turntable.position.addScaledVector(camUp, -dy * scale);
+}
+// Move it along the line from your eyes: factor < 1 brings it closer.
+function zoomHeld(factor) {
+  const toModel = turntable.position.clone().sub(camera.position);
+  const d = THREE.MathUtils.clamp(toModel.length() * factor, 0.4, 6);
+  turntable.position.copy(camera.position).add(toModel.setLength(d));
+}
+
+canvas.addEventListener('pointermove', (e) => {
+  const p = pointers.get(e.pointerId);
+  if (!p || !held || held.returning) return;
+  if (pointers.size === 2) {
+    // TWO FINGERS: compare the gap and the middle point before and after this move.
+    const [a, b] = [...pointers.values()];
+    const gapBefore = Math.hypot(a.x - b.x, a.y - b.y);
+    const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
+    p.x = e.clientX; p.y = e.clientY;      // this finger's new spot
+    const gapAfter = Math.hypot(a.x - b.x, a.y - b.y);
+    slideHeld((a.x + b.x) / 2 - midX, (a.y + b.y) / 2 - midY);
+    if (gapBefore > 0 && gapAfter > 0) zoomHeld(gapBefore / gapAfter); // fingers apart = closer
+    return;
   }
+  // ONE pointer: a mouse button or a single finger.
+  const dx = e.clientX - p.x, dy = e.clientY - p.y; // measured ourselves: iPhones give movementX = 0
+  p.x = e.clientX; p.y = e.clientY;
+  if (p.button === 0) spinHeld(dx, dy);
+  else if (p.button === 2) slideHeld(dx, dy);
 });
 canvas.addEventListener('wheel', (e) => {
   if (!inspecting || !held || held.returning) return;
   e.preventDefault();
-  // Move along the line from your eyes to the model: scrolling up brings it closer.
-  const toModel = turntable.position.clone().sub(camera.position);
-  const d = THREE.MathUtils.clamp(toModel.length() * (1 + e.deltaY * 0.001), 0.4, 6);
-  turntable.position.copy(camera.position).add(toModel.setLength(d));
+  zoomHeld(1 + e.deltaY * 0.001); // scrolling up brings it closer
 }, { passive: false });
 
-window.addEventListener('keydown', (e) => {
-  if (e.code === 'KeyF') {
-    if (inspecting) stopInspecting();
-    else if (controls.isLocked && lookedAtMesh?.userData.pivot) {
-      startInspecting(lookedAtMesh);
-    }
+// F (or the "Inspect in 3D" / "Done" buttons on a phone) picks up or puts back a model.
+function toggleInspect() {
+  if (inspecting) stopInspecting();
+  else if (controls.isLocked && lookedAtMesh?.userData.pivot) {
+    startInspecting(lookedAtMesh);
   }
+}
+// E (or the "Museum page" button) opens the artwork's museum web page in a new tab.
+function openMuseumPage() {
+  if (lookedAtArt?.pageUrl) window.open(lookedAtArt.pageUrl, '_blank');
+}
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'KeyF') toggleInspect();
   if (e.code === 'Escape' && inspecting) stopInspecting();
+  if (e.code === 'KeyE') openMuseumPage();
 });
 
-// Press E while looking at an artwork to open its museum web page in a new tab.
-window.addEventListener('keydown', (e) => {
-  if (e.code === 'KeyE' && lookedAtArt?.pageUrl) {
-    window.open(lookedAtArt.pageUrl, '_blank');
-  }
+// PHONES AND TABLETS: the joystick, tap buttons, info card and timeline
+// scrolling (see mobile.js). The buttons do the same as the F and E keys.
+setupMobile({
+  controls,
+  onInspect: toggleInspect,
+  onMuseum: openMuseumPage,
+  onDone: () => { if (inspecting) stopInspecting(); },
 });
 
 window.addEventListener('resize', () => {
@@ -504,6 +566,7 @@ function animate() {
     updateEnvironment(now / 1000, currentSection().period.look, hallPosition(camera.position)); // sky, shadows, wind, dusk
     updateInspecting(delta); // the model floats to you, or glides home
     if (held) layoutInfoPanel(); // the model moves on screen, so keep the text beside it
+    updateMobile({ art: lookedAtArt, canInspect: true, inspecting: true }); // show "Done"
     renderFrame();
     requestAnimationFrame(animate);
     return; // skip walking, the era check and the info panel while inspecting
@@ -517,6 +580,9 @@ function animate() {
     if (keys['KeyS']) controls.moveForward(-step);
     if (keys['KeyD']) controls.moveRight(step);
     if (keys['KeyA']) controls.moveRight(-step);
+    // The joystick: how far it's pushed (0 to 1) sets the speed.
+    if (joystick.forward) controls.moveForward(step * joystick.forward);
+    if (joystick.right) controls.moveRight(step * joystick.right);
   }
 
   const section = currentSection();
@@ -548,6 +614,7 @@ function animate() {
 
   updateInfoPanel();
   layoutInfoPanel();
+  updateMobile({ art: lookedAtArt, canInspect: !!lookedAtMesh?.userData.pivot, inspecting: false });
   renderFrame();
   requestAnimationFrame(animate);
 }

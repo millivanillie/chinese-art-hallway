@@ -52,6 +52,7 @@ import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { HALL_WIDTH, LEAN_OFFSET, artMeshes, showArtwork } from './hallway.js';
 import { fetchArtworkByAccession } from './api.js';
+import { isTouch } from './mobile.js';
 
 const gltfLoader = new GLTFLoader(); // reads .glb and .gltf files
 // The shrunk models store their shapes "meshopt-compressed" (packed tightly).
@@ -113,7 +114,8 @@ export async function addRequiredModels(period, artworks, max) {
 // waiting list. Every frame, updateModelLoading() checks which waiting models
 // are now close to the visitor and loads those, nearest first.
 const LOAD_DISTANCE = 30; // start loading when the visitor is this close (units)
-const MAX_AT_ONCE = 2;    // how many models may download at the same time
+// Phones have less memory and slower downloads, so they fetch one at a time.
+const MAX_AT_ONCE = isTouch ? 1 : 2; // how many models may download at the same time
 const waiting = [];       // models placed but not loaded yet
 let loadingNow = 0;       // how many are downloading right now
 const tmpPos = new THREE.Vector3();
