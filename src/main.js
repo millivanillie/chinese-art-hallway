@@ -1,4 +1,5 @@
 // Step 3: a hallway made of eras, built from the data in periods.js.
+import './assets.js'; // must be first: says where the big 3D files load from (see assets.js)
 import * as THREE from 'three';
 import { DragLookControls } from './draglook.js'; // click-and-drag to look; the mouse stays free
 import { buildHallway, showArtwork, artMeshes, PIECES_PER_PERIOD, hallPosition, placeAt, constrainVisitor, addModelSpotlight } from './hallway.js';
@@ -7,6 +8,7 @@ import { PERIODS } from './periods.js';
 import { findModel, showModel, addRequiredModels, updateModelLoading } from './models.js';
 import { setupEnvironment, updateEnvironment } from './environment.js';
 import { buildTimeline } from './timeline.js';
+import { setupMusic } from './music.js';
 import { setupMobile, updateMobile, isTouch, isNarrow, joystick } from './mobile.js'; // phones and tablets
 
 // SCENE
@@ -78,6 +80,7 @@ async function loadAllArt() {
   }
 }
 loadAllArt(); // no await here: we start it and let the page carry on
+setupMusic(); // the Spotify player in the top-right corner (see music.js)
 
 // CONTROLS
 // The mouse is never captured: drag on the 3D view to look around, and the
